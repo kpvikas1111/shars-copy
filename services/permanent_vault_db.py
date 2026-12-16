@@ -1071,3 +1071,87 @@ def _run_due_scheduled_jobs(conn):
         elif jtype == "publish_live":
             conn.execute("UPDATE colleges_master SET publish_status = 'live', academic_year = ? WHERE LOWER(college_key) = LOWER(?)", (ay, ck))
         conn.execute("UPDATE scheduled_jobs SET status = 'Executed' WHERE id = ?", (job["id"],))
+
+
+def get_permanent_vault_file_path():
+    init_permanent_vault()
+    return os.path.abspath(_get_vault_db_path())
+
+
+def get_permanent_vault_inspector(table_name="clients_crm", custom_sql=""):
+    init_permanent_vault()
+    db_file = os.path.abspath(_get_vault_db_path())
+    db_size_kb = round(os.path.getsize(db_file) / 1024.0, 2) if os.path.isfile(db_file) else 0.0
+
+    allowed_tables = [
+        "clients_crm",
+        "colleges_master",
+        "courses_master",
+        "crm_internal_notes",
+        "routing_rules",
+        "search_analytics",
+        "staging_queue",
+        "vault_snapshots",
+        "scheduled_jobs",
+    ]
+    selected = table_name if table_name in allowed_tables else "clients_crm"
+
+    with _VAULT_LOCK:
+        conn = _connect_vault()
+        try:
+            table_counts = []
+            for t in allowed_tables:
+                cnt = conn.execute(f"SELECT COUNT(*) AS c FROM {t}").fetchone()["c"]
+                table_counts.append({"table": t, "rows": int(cnt)})
+
+            # Also include tickets count from tickets.db
+            tix_list, _ = list_tickets(mobile=None)
+            table_counts.append({"table": "tickets (live_sync)", "rows": len(tix_list)})
+
+            columns = []
+            rows = []
+            query_error = ""
+
+            sql_clean = str(custom_sql or "").strip()
+            if sql_clean:
+                if not re.match(r"^SELECT\b", sql_clean, flags=re.IGNORECASE) or ";" in sql_clean.rstrip(";"):
+                    query_error = "Only single read-only SELECT statements are permitted in the Admin SQL Viewer."
+                else:
+                    try:
+                        cur = conn.execute(sql_clean.rstrip(";"))
+                        columns = [d[0] for d in (cur.description or [])]
+                        rows = [dict(r) for r in cur.fetchmany(200)]
+                    except Exception as qe:
+                        query_error = str(qe)
+            elif table_name == "tickets (live_sync)":
+                columns = ["id", "ticket_code", "name", "mobile", "branch", "college", "course", "status", "counselor", "visit_date", "visit_slot", "updated_at"]
+                rows = [{k: t.get(k, "") for k in columns} for t in tix_list[:200]]
+                selected = "tickets (live_sync)"
+            else:
+                cur = conn.execute(f"SELECT * FROM {selected} ORDER BY rowid DESC LIMIT 200")
+                columns = [d[0] for d in (cur.description or [])]
+                rows = [dict(r) for r in cur.fetchall()]
+
+            mirror_files = []
+            for label, rel_p in (
+                ("Colleges & Fees JSON Mirror", os.path.join(REPO_DATA_DIR, "catalog.json")),
+                ("Portal Content & Audit JSON", os.path.join(REPO_DATA_DIR, "portal_state.json")),
+                ("Live Tickets SQLite Store", os.path.join(REPO_DATA_DIR, "tickets.db")),
+            ):
+                abs_p = os.path.abspath(rel_p)
+                exists = os.path.isfile(abs_p)
+                sz = round(os.path.getsize(abs_p) / 1024.0, 2) if exists else 0.0
+                mirror_files.append({"label": label, "path": abs_p, "exists": exists, "size_kb": sz})
+
+            return {
+                "db_file_path": db_file,
+                "db_size_kb": db_size_kb,
+                "mirror_files": mirror_files,
+                "tables": table_counts,
+                "active_table": selected,
+                "columns": columns,
+                "rows": rows,
+                "query_error": query_error,
+            }
+        finally:
+            conn.close()

@@ -1,25 +1,32 @@
 ﻿(function () {
-  if (window.__VCS_MODULAR_COMMAND_CENTER_V6__) return;
-  window.__VCS_MODULAR_COMMAND_CENTER_V6__ = true;
+  if (window.__VCS_MODULAR_COMMAND_CENTER_V7__) return;
+  window.__VCS_MODULAR_COMMAND_CENTER_V7__ = true;
 
-  let currentTab = 1; // 1..7, 8 (CRM), 13 (Analytics), 14 (Bulk/Staging)
+  let currentTab = 1; // 1..7, 8 (CRM), 13 (Analytics), 14 (Bulk/Staging), 15 (Permanent DB Vault)
   let wsState = null;
   let crmData = null;
   let analyticsData = null;
   let stagingData = null;
+  let vaultInspectorData = null;
 
-  let crmViewMode = "kanban"; // "kanban" | "list"
+  let activeVaultTable = "clients_crm";
+  let customVaultSql = "";
+  let crmViewMode = "kanban";
   let selectedLeadMobile = null;
   let draggedMobile = null;
   let isApplying = false;
 
   function esc(str) {
-    return String(str || "")
+    return String(str === null || str === undefined ? "" : str)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
+  }
+
+  function intVal(v) {
+    return parseInt(v || "0", 10) || 0;
   }
 
   function getCsrf() {
@@ -34,7 +41,7 @@
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source: "mcc_v6" })
+        body: JSON.stringify({ source: "mcc_v7" })
       });
       const data = await res.json();
       if (data && data.ok && data.csrf_token) {
@@ -69,13 +76,13 @@
   }
 
   function injectStyles() {
-    if (document.getElementById("vcs-mcc-v6-css")) return;
+    if (document.getElementById("vcs-mcc-v7-css")) return;
     const st = document.createElement("style");
-    st.id = "vcs-mcc-v6-css";
+    st.id = "vcs-mcc-v7-css";
     st.textContent = `
       .vmcc-panel {
         background: linear-gradient(145deg, #0b1120 0%, #111827 100%);
-        border: 1.5px solid rgba(212, 175, 55, 0.52);
+        border: 1.5px solid rgba(212, 175, 55, 0.55);
         border-radius: 16px;
         padding: 18px 20px;
         color: #f8fafc;
@@ -96,10 +103,11 @@
       .vmcc-gold { background:linear-gradient(135deg,#d4af37 0%,#b48a1e 100%); color:#090d16; border:none; border-radius:8px; padding:8px 14px; font-size:12.5px; font-weight:800; cursor:pointer; }
       .vmcc-green { background:#10b981; color:#042f2e; border:none; border-radius:8px; padding:8px 14px; font-size:12.5px; font-weight:800; cursor:pointer; }
       .vmcc-ghost { background:#1e293b; color:#e2e8f0; border:1px solid #334155; border-radius:8px; padding:7px 12px; font-size:12px; font-weight:700; cursor:pointer; }
+      .vmcc-ghost.active { border-color:#d4af37; background:rgba(212,175,55,0.22); color:#fde68a; }
       .vmcc-danger { background:rgba(239,68,68,0.16); color:#fca5a5; border:1px solid rgba(239,68,68,0.45); border-radius:8px; padding:7px 12px; font-size:12px; font-weight:700; cursor:pointer; }
-      .vmcc-table { width:100%; border-collapse:collapse; font-size:12.5px; }
-      .vmcc-table th { text-align:left; color:#94a3b8; font-size:11px; padding:8px 10px; border-bottom:1px solid #1e293b; }
-      .vmcc-table td { padding:8px 10px; border-bottom:1px solid #162033; vertical-align:middle; }
+      .vmcc-table { width:100%; border-collapse:collapse; font-size:12px; }
+      .vmcc-table th { text-align:left; color:#94a3b8; font-size:11px; padding:8px 10px; border-bottom:1px solid #1e293b; white-space:nowrap; }
+      .vmcc-table td { padding:7px 10px; border-bottom:1px solid #162033; vertical-align:middle; max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .vmcc-kanban { display:grid; grid-template-columns:repeat(7, minmax(215px, 1fr)); gap:10px; overflow-x:auto; padding-bottom:8px; }
       .vmcc-kcol { background:#090e1a; border:1px solid #1e293b; border-radius:12px; padding:9px; min-height:330px; }
       .vmcc-kcol.drag-over { border-color:#d4af37; background:#131c31; }
@@ -148,32 +156,36 @@
   }
 
   function ensureExtendedModuleTabs() {
-    // Inject Module 8, Module 13, Module 14 buttons directly alongside the existing 7 module tabs
     const tab7Btn = Array.from(document.querySelectorAll("button, a, [role='tab']")).find((b) =>
       /7\.\s*Audit Logs/i.test((b.textContent || "").trim())
     );
     if (!tab7Btn || !tab7Btn.parentElement) return;
     const bar = tab7Btn.parentElement;
+    bar.style.flexWrap = "wrap";
+    bar.style.gap = "8px";
 
     const extraTabs = [
       { id: 8, label: "🎯 8. Lead & Student CRM" },
       { id: 13, label: "📈 13. Search & Conversion Analytics" },
       { id: 14, label: "📦 14. Bulk Data & Staging" },
+      { id: 15, label: "🗄️ 15. Permanent Database Vault" },
     ];
 
     extraTabs.forEach((et) => {
       if (bar.querySelector(`[data-vmcc-ext-tab="${et.id}"]`)) return;
       const btn = document.createElement("button");
       btn.type = "button";
+      btn.className = tab7Btn.className || "";
       btn.setAttribute("data-vmcc-ext-tab", String(et.id));
       btn.textContent = et.label;
-      btn.style.cssText = "background:#162033;color:#e2e8f0;border:1px solid #334155;border-radius:10px;padding:7px 12px;font-size:12.5px;font-weight:700;cursor:pointer;margin-left:4px;";
+      btn.style.cssText = "background:#162033;color:#e2e8f0;border:1px solid #334155;border-radius:12px;padding:9px 14px;font-size:13px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:6px;";
       btn.addEventListener("click", () => {
         currentTab = et.id;
         applyTabIsolation();
         if (et.id === 8) loadCrmData();
         if (et.id === 13) loadAnalyticsData();
         if (et.id === 14) loadStagingData();
+        if (et.id === 15) loadVaultInspectorData();
       });
       bar.appendChild(btn);
     });
@@ -196,7 +208,7 @@
 
       document.querySelectorAll("button, a, [role='tab']").forEach((btn) => {
         const txt = (btn.textContent || "").trim();
-        const m = txt.match(/([1-8]|13|14)\.\s*(Overview|Ticket Desk|Colleges|OCR|Portal Content|Security|Audit Logs|Lead|Search|Bulk)/i);
+        const m = txt.match(/([1-8]|13|14|15)\.\s*(Overview|Ticket Desk|Colleges|OCR|Portal Content|Security|Audit Logs|Lead|Search|Bulk|Permanent)/i);
         if (m) {
           const idx = parseInt(m[1], 10);
           if (!btn.dataset.vmccTabBound) {
@@ -204,6 +216,7 @@
             btn.addEventListener("click", () => {
               currentTab = idx;
               applyTabIsolation();
+              if (idx === 15) loadVaultInspectorData();
             });
           }
           if (idx === currentTab) {
@@ -245,9 +258,10 @@
     const pc = (wsState && wsState.portal_content) || {};
     const rb = (wsState && wsState.rbac) || {};
     const logs = (wsState && wsState.audit_logs) || [];
+    const vi = vaultInspectorData || {};
 
     // =========================================================================
-    // MODULE 1: OVERVIEW + UNIFIED PERMANENT DATABASE STATUS
+    // MODULE 1: OVERVIEW + PERMANENT DATABASE LOCATION CARD
     // =========================================================================
     if (currentTab === 1) {
       host.innerHTML = `
@@ -255,21 +269,40 @@
           <div class="vmcc-hdr">
             <div>
               <h3 class="vmcc-title">📊 1. Command Center Overview &amp; Permanent Unified Vault</h3>
-              <div class="vmcc-sub">All client CRM profiles, tickets, colleges, fees, analytics &amp; snapshots unified in one permanent store • Last Synced: ${esc(ov.last_synced_at || "Active")}</div>
+              <div class="vmcc-sub">Last Synced: ${esc(ov.last_synced_at || "Active")} • All client CRM profiles, tickets, colleges &amp; fees unified in one permanent database</div>
             </div>
-            <button type="button" id="vmccSyncAllBtn" class="vmcc-gold">🔄 Sync All Modules &amp; Vault Now</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="vmcc-ghost" data-jump="15">🗄️ Open Database Inspector (Tab 15)</button>
+              <button type="button" id="vmccSyncAllBtn" class="vmcc-gold">🔄 Sync All Modules</button>
+            </div>
           </div>
+
+          <div class="vmcc-box" style="border-color:rgba(16,185,129,0.45);margin-bottom:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+              <div>
+                <div class="vmcc-lbl" style="color:#6ee7b7;">🗄️ PERMANENT DATABASE STORAGE LOCATION (ACTIVE &amp; MIRRORED)</div>
+                <div style="font-family:monospace;font-size:12.5px;color:#fde68a;font-weight:700;">${esc(vi.db_file_path || "C:\\Projects\\shars-copy\\data\\vcs_permanent_vault.db")}</div>
+                <div style="font-size:11.5px;color:#94a3b8;margin-top:3px;">Size: <strong>${vi.db_size_kb || "—"} KB</strong> • Mirrored to <code>data/catalog.json</code>, <code>data/portal_state.json</code> &amp; <code>data/tickets.db</code></div>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button type="button" class="vmcc-green" data-jump="15">Inspect Live Tables &amp; Rows →</button>
+                <a href="/api/admin/vault-download" class="vmcc-ghost" style="text-decoration:none;">⬇ Download .db</a>
+              </div>
+            </div>
+          </div>
+
           <div class="vmcc-grid-4" style="margin-bottom:12px;">
             <div class="vmcc-box" style="cursor:pointer;" data-jump="3"><div class="vmcc-lbl">Colleges &amp; Courses</div><div style="font-size:20px;font-weight:800;color:#fde68a;">${ov.colleges_count || 0} / ${ov.courses_count || 0}</div></div>
             <div class="vmcc-box" style="cursor:pointer;" data-jump="2"><div class="vmcc-lbl">Active Tickets</div><div style="font-size:20px;font-weight:800;color:#6ee7b7;">${ov.tickets_total || 0} <span style="font-size:12px;color:#fbbf24;">(${ov.tickets_needs_reply || 0} new)</span></div></div>
-            <div class="vmcc-box" style="cursor:pointer;" data-jump="8"><div class="vmcc-lbl">CRM Lead Funnel</div><div style="font-size:20px;font-weight:800;color:#93c5fd;">Open Pipeline →</div></div>
-            <div class="vmcc-box" style="cursor:pointer;" data-jump="13"><div class="vmcc-lbl">Permanent DB Mode</div><div style="font-size:12.5px;font-weight:800;color:#34d399;margin-top:4px;">● ${esc(ov.durability_mode || "Permanent SQLite + JSON + Cloud Ready")}</div></div>
+            <div class="vmcc-box" style="cursor:pointer;" data-jump="8"><div class="vmcc-lbl">Module 8 • Student CRM</div><div style="font-size:15px;font-weight:800;color:#93c5fd;margin-top:4px;">Kanban &amp; Routing →</div></div>
+            <div class="vmcc-box" style="cursor:pointer;" data-jump="13"><div class="vmcc-lbl">Module 13 • Search Intent</div><div style="font-size:15px;font-weight:800;color:#fde68a;margin-top:4px;">0-Result &amp; Conversions →</div></div>
           </div>
+
           <div class="vmcc-grid-4">
             <button type="button" class="vmcc-ghost" data-jump="8">🎯 8. Lead &amp; Student CRM</button>
             <button type="button" class="vmcc-ghost" data-jump="13">📈 13. Search &amp; Conversion Analytics</button>
-            <button type="button" class="vmcc-ghost" data-jump="14">📦 14. Bulk Data, Staging &amp; Rollback</button>
-            <button type="button" class="vmcc-ghost" data-jump="4">📷 4. Isolated OCR Auto-Updater</button>
+            <button type="button" class="vmcc-ghost" data-jump="14">📦 14. Bulk Data &amp; Staging</button>
+            <button type="button" class="vmcc-ghost" data-jump="15">🗄️ 15. Permanent Database Vault</button>
           </div>
         </div>
       `;
@@ -323,9 +356,10 @@
               <h3 class="vmcc-title">🔐 6. Security, Staff RBAC &amp; Permanent Cloud Database</h3>
               <div class="vmcc-sub">Super Admin: ${esc(rb.super_admin || "Vikas Vasista (Founder)")} • Unified Permanent Vault Active</div>
             </div>
+            <button type="button" class="vmcc-gold" data-jump="15">Inspect Permanent Database →</button>
           </div>
           <div class="vmcc-box" style="font-size:12.5px;color:#cbd5e1;line-height:1.5;">
-            <strong>Single Permanent Database (`data/vcs_permanent_vault.db`):</strong> Stores all deduplicated student CRM profiles, private counselor call logs, college &amp; fee masters, search analytics, staging queues, and point-in-time snapshots in one unified database mirrored to Git JSON files (`data/portal_state.json`, `data/catalog.json`).
+            <strong>Single Permanent Database (<code>${esc(vi.db_file_path || "data/vcs_permanent_vault.db")}</code>):</strong> Stores all deduplicated student CRM profiles, private counselor call logs, college &amp; fee masters, search analytics, staging queues, and point-in-time snapshots in one unified database mirrored to Git JSON files.
           </div>
         </div>
       `;
@@ -628,7 +662,6 @@
             </div>
           </div>
 
-          <!-- 1. Staging / Draft Sandbox with Side-by-Side Diff -->
           <div class="vmcc-box" style="margin-bottom:12px;">
             <div class="vmcc-lbl" style="color:#fde68a;">1. STAGING / DRAFT SANDBOX — PENDING REVIEW QUEUE (${pendingBatches.length})</div>
             ${pendingBatches.length === 0
@@ -662,7 +695,6 @@
             }
           </div>
 
-          <!-- 2. 5-Column CSV Bulk Importer -->
           <div class="vmcc-box" style="margin-bottom:12px;">
             <div class="vmcc-lbl" style="color:#6ee7b7;">2. CSV BULK IMPORTER (5-COLUMN SCHEMA VALIDATED: College, Course, Duration, Base Yearly Fee, Our Offer Yearly Fee)</div>
             <textarea id="vmccBulkCsvText" class="vmcc-txt" rows="4" placeholder="College,Course,Duration,Base Yearly Fee,Our Offer Yearly Fee&#10;BMSIT,B.E. Computer Science & Engineering,4,750000,720000&#10;RVCE,B.E. Artificial Intelligence & ML,4,1100000,1050000"></textarea>
@@ -672,7 +704,6 @@
             </div>
           </div>
 
-          <!-- 3. Point-in-Time Snapshot Rollback & 4. Scheduled Publish / Archive -->
           <div class="vmcc-grid-2">
             <div class="vmcc-box">
               <div class="vmcc-lbl" style="color:#93c5fd;">3. POINT-IN-TIME SNAPSHOT ROLLBACK (${(stg.snapshots || []).length})</div>
@@ -706,11 +737,84 @@
         </div>
       `;
     }
+    // =========================================================================
+    // MODULE 15: PERMANENT DATABASE VAULT EXPLORER
+    // =========================================================================
+    else if (currentTab === 15) {
+      const tables = vi.tables || [];
+      const mirrors = vi.mirror_files || [];
+      const cols = vi.columns || [];
+      const rows = vi.rows || [];
+
+      host.innerHTML = `
+        <div class="vmcc-panel">
+          <div class="vmcc-hdr">
+            <div>
+              <h3 class="vmcc-title">🗄️ 15. Permanent Unified Database Vault &amp; Live Table Explorer</h3>
+              <div class="vmcc-sub">Exact disk storage path, mirrored Git JSON files, live record inspector &amp; read-only SQL query console.</div>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button type="button" id="vmccRefreshVaultBtn" class="vmcc-ghost">🔄 Refresh Tables</button>
+              <a href="/api/admin/vault-download" class="vmcc-gold" style="text-decoration:none;">⬇ Download vcs_permanent_vault.db</a>
+            </div>
+          </div>
+
+          <div class="vmcc-grid-2" style="margin-bottom:12px;">
+            <div class="vmcc-box" style="border-color:rgba(16,185,129,0.45);">
+              <div class="vmcc-lbl" style="color:#6ee7b7;">PRIMARY UNIFIED SQLITE DATABASE FILE</div>
+              <div style="font-family:monospace;font-size:13px;color:#fde68a;font-weight:800;word-break:break-all;">${esc(vi.db_file_path || "C:\\Projects\\shars-copy\\data\\vcs_permanent_vault.db")}</div>
+              <div style="font-size:12px;color:#cbd5e1;margin-top:6px;">Disk Size: <strong>${vi.db_size_kb || 0} KB</strong> • Journal Mode: <strong>WAL (Crash-Safe)</strong></div>
+            </div>
+            <div class="vmcc-box">
+              <div class="vmcc-lbl" style="color:#93c5fd;">AUTOMATIC GIT &amp; LOCAL MIRROR FILES</div>
+              ${mirrors.map((m) => `
+                <div style="font-size:11.5px;padding:3px 0;border-bottom:1px solid #1e293b;">
+                  <strong style="color:#e2e8f0;">${esc(m.label)}:</strong> <span style="font-family:monospace;color:#94a3b8;">${esc(m.path)}</span> (${m.size_kb} KB)
+                </div>
+              `).join("") || `<div style="font-size:12px;color:#94a3b8;">Loading mirror files...</div>`}
+            </div>
+          </div>
+
+          <div class="vmcc-box" style="margin-bottom:12px;">
+            <div class="vmcc-lbl" style="color:#fde68a;">SELECT DATABASE TABLE TO INSPECT LIVE RECORDS</div>
+            <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:6px;">
+              ${tables.map((tb) => `
+                <button type="button" class="vmcc-ghost ${vi.active_table === tb.table && !customVaultSql ? "active" : ""}" data-vault-table="${esc(tb.table)}">
+                  ${esc(tb.table)} <span style="background:#070b14;color:#fde68a;padding:1px 6px;border-radius:999px;font-size:10.5px;margin-left:4px;">${tb.rows}</span>
+                </button>
+              `).join("")}
+            </div>
+          </div>
+
+          <div class="vmcc-box" style="margin-bottom:12px;">
+            <div class="vmcc-lbl" style="color:#93c5fd;">READ-ONLY SQL INSPECTOR (SELECT QUERIES)</div>
+            <div style="display:flex;gap:8px;">
+              <input id="vmccVaultSqlInp" class="vmcc-inp" style="font-family:monospace;" value="${esc(customVaultSql)}" placeholder="e.g. SELECT mobile, name, branch, stage, counselor FROM clients_crm" />
+              <button type="button" id="vmccRunVaultSqlBtn" class="vmcc-gold">Run Query</button>
+              ${customVaultSql ? `<button type="button" id="vmccClearVaultSqlBtn" class="vmcc-ghost">Clear</button>` : ""}
+            </div>
+            ${vi.query_error ? `<div style="color:#fca5a5;font-size:12px;margin-top:6px;">Error: ${esc(vi.query_error)}</div>` : ""}
+          </div>
+
+          <div class="vmcc-box" style="overflow-x:auto;max-height:380px;">
+            <div class="vmcc-lbl" style="margin-bottom:8px;">SHOWING ${rows.length} RECORD(S) FROM: <span style="color:#fde68a;">${esc(customVaultSql || vi.active_table || "clients_crm")}</span></div>
+            <table class="vmcc-table">
+              <thead>
+                <tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr>
+              </thead>
+              <tbody>
+                ${rows.map((r) => `
+                  <tr>${cols.map((c) => `<td title="${esc(r[c])}">${esc(r[c])}</td>`).join("")}</tr>
+                `).join("") || `<tr><td colspan="${Math.max(cols.length, 1)}" style="text-align:center;color:#94a3b8;">No rows in this table yet.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
 
     bindDynamicEvents();
   }
-
-  function intVal(v) { return parseInt(v || "0", 10) || 0; }
 
   function bindDynamicEvents() {
     document.querySelectorAll("[data-jump]").forEach((el) => {
@@ -720,6 +824,7 @@
         if (currentTab === 8) loadCrmData();
         if (currentTab === 13) loadAnalyticsData();
         if (currentTab === 14) loadStagingData();
+        if (currentTab === 15) loadVaultInspectorData();
       });
     });
 
@@ -729,7 +834,7 @@
         const csrf = await ensureAdminSession();
         const r = await fetch("/api/sync/all", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: "{}" });
         const d = await r.json();
-        if (d && d.ok) { wsState = d.workspace; showToast("All modules & permanent vault synced!"); renderDynamicSlot(); }
+        if (d && d.ok) { wsState = d.workspace; loadVaultInspectorData(); showToast("All modules & permanent vault synced!"); renderDynamicSlot(); }
       });
     }
 
@@ -991,6 +1096,34 @@
         if (d && d.ok) { stagingData = d.staging; showToast("Scheduled publish/archive job saved!"); renderDynamicSlot(); }
       });
     }
+
+    // Module 15 Permanent Database Vault Events
+    const refVaultBtn = document.getElementById("vmccRefreshVaultBtn");
+    if (refVaultBtn) refVaultBtn.addEventListener("click", () => loadVaultInspectorData(true));
+
+    document.querySelectorAll("[data-vault-table]").forEach((tbBtn) => {
+      tbBtn.addEventListener("click", () => {
+        activeVaultTable = tbBtn.getAttribute("data-vault-table");
+        customVaultSql = "";
+        loadVaultInspectorData();
+      });
+    });
+
+    const runSqlBtn = document.getElementById("vmccRunVaultSqlBtn");
+    if (runSqlBtn) {
+      runSqlBtn.addEventListener("click", () => {
+        customVaultSql = document.getElementById("vmccVaultSqlInp").value.trim();
+        loadVaultInspectorData();
+      });
+    }
+
+    const clearSqlBtn = document.getElementById("vmccClearVaultSqlBtn");
+    if (clearSqlBtn) {
+      clearSqlBtn.addEventListener("click", () => {
+        customVaultSql = "";
+        loadVaultInspectorData();
+      });
+    }
   }
 
   async function loadWorkspace() {
@@ -1023,12 +1156,30 @@
     if (d && d.ok) { stagingData = d.staging; renderDynamicSlot(); }
   }
 
+  async function loadVaultInspectorData(toastFlag) {
+    const csrf = await ensureAdminSession();
+    const r = await fetch("/api/admin/vault-inspector", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({ table: activeVaultTable, sql: customVaultSql })
+    });
+    const d = await r.json();
+    if (d && d.ok) {
+      vaultInspectorData = d.inspector;
+      if (toastFlag) showToast("Database tables refreshed.");
+      renderDynamicSlot();
+    }
+  }
+
   function boot() {
     unblockStuckLoaders();
     applyTabIsolation();
     loadWorkspace();
-    setTimeout(() => { unblockStuckLoaders(); applyTabIsolation(); }, 500);
-    setTimeout(() => { unblockStuckLoaders(); applyTabIsolation(); }, 1500);
+    loadVaultInspectorData();
+    setInterval(() => {
+      ensureExtendedModuleTabs();
+    }, 800);
   }
 
   if (document.readyState === "loading") window.addEventListener("DOMContentLoaded", boot);

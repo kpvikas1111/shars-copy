@@ -170,6 +170,8 @@ from services.permanent_vault_db import (
     get_crm_pipeline_data as _vcs_get_crm,
     get_search_conversion_analytics as _vcs_get_analytics,
     get_snapshot_payload as _vcs_get_snapshot_payload,
+    get_permanent_vault_file_path as _vcs_get_vault_path,
+    get_permanent_vault_inspector as _vcs_get_vault_inspector,
     get_staging_and_versioning_data as _vcs_get_staging,
     init_permanent_vault as _vcs_init_vault,
     parse_and_validate_bulk_csv as _vcs_parse_csv,
@@ -580,6 +582,27 @@ app.add_url_rule("/api/admin/bulk-csv/import", endpoint="vcs_api_admin_bulk_csv_
 app.add_url_rule("/api/admin/bulk-csv/export", endpoint="vcs_api_admin_bulk_csv_export", view_func=_api_admin_bulk_csv_export, methods=["GET"])
 app.add_url_rule("/api/admin/snapshots/create", endpoint="vcs_api_admin_snapshot_create", view_func=_api_admin_snapshot_create, methods=["POST"])
 app.add_url_rule("/api/admin/snapshots/restore", endpoint="vcs_api_admin_snapshot_restore", view_func=_api_admin_snapshot_restore, methods=["POST"])
+
+from flask import send_file as _vcs_send_file
+
+def _api_admin_vault_inspector():
+    if not _get_admin_claims():
+        return _vcs_jsonify({"ok": False, "error": "Admin session required."}), 403
+    p = _vcs_req.get_json(silent=True) or {}
+    insp = _vcs_get_vault_inspector(table_name=p.get("table") or "clients_crm", custom_sql=p.get("sql") or "")
+    return _vcs_jsonify({"ok": True, "inspector": insp})
+
+
+def _api_admin_vault_download():
+    if not _get_admin_claims():
+        return _vcs_jsonify({"ok": False, "error": "Admin session required."}), 403
+    db_file = _vcs_get_vault_path()
+    return _vcs_send_file(db_file, as_attachment=True, download_name="vcs_permanent_vault.db")
+
+
+app.add_url_rule("/api/admin/vault-inspector", endpoint="vcs_api_admin_vault_inspector", view_func=_api_admin_vault_inspector, methods=["GET", "POST"])
+app.add_url_rule("/api/admin/vault-download", endpoint="vcs_api_admin_vault_download", view_func=_api_admin_vault_download, methods=["GET"])
+
 app.add_url_rule("/api/admin/scheduled-jobs", endpoint="vcs_api_admin_scheduled_jobs", view_func=_api_admin_scheduled_jobs, methods=["POST"])
 
 app.add_url_rule("/api/tickets/session", endpoint="vcs_api_tickets_session", view_func=_api_tickets_session, methods=["POST"])
@@ -598,18 +621,23 @@ def _vcs_security_and_script_injector(response):
         if "text/html" in ctype and not response.direct_passthrough:
             html = response.get_data(as_text=True)
             inject_tags = []
-            if "mobile_ticket_portal.js" not in html:
-                inject_tags.append('<script src="/static/js/mobile_ticket_portal.js?v=max6" defer></script>')
-            if "tickets_admin.js" not in html:
-                inject_tags.append('<script src="/static/js/tickets_admin.js?v=max6" defer></script>')
-            if "modular_command_center.js" not in html:
-                inject_tags.append('<script src="/static/js/modular_command_center.js?v=max6" defer></script>')
+            import re as _re_inj
+            for _js_name in ("mobile_ticket_portal.js", "tickets_admin.js", "modular_command_center.js"):
+                html = _re_inj.sub(
+                    r'(/static/js/' + _re_inj.escape(_js_name) + r')(?:\?v=[^"\']*)?',
+                    r'\1?v=vault7',
+                    html,
+                )
+                if _js_name not in html:
+                    inject_tags.append(f'<script src="/static/js/{_js_name}?v=vault7" defer></script>')
             if inject_tags:
                 block = "\n" + "\n".join(inject_tags) + "\n"
                 html = html.replace("</body>", block + "</body>", 1) if "</body>" in html else (html + block)
                 response.set_data(html)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        if _vcs_req.path.startswith("/admin") or _vcs_req.path.startswith("/static/js/"):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     except Exception:
         pass
     return response
