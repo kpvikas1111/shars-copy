@@ -44,6 +44,37 @@ CALL_OUTCOMES = (
 )
 
 
+
+def _parse_duration(val, default=4):
+    if val is None or isinstance(val, bool):
+        return default
+    if isinstance(val, (int, float)):
+        v = int(float(val))
+        return v if v > 0 else default
+    m = re.search(r"(\d+(?:\.\d+)?)", str(val))
+    if m:
+        try:
+            v = int(float(m.group(1)))
+            return v if v > 0 else default
+        except Exception:
+            pass
+    return default
+
+
+def _parse_money(val, default=0.0):
+    if val is None or isinstance(val, bool):
+        return float(default)
+    if isinstance(val, (int, float)):
+        return float(val)
+    cleaned = re.sub(r"[^\d.\-]", "", str(val))
+    if not cleaned or cleaned in ("-", ".", "-."):
+        return float(default)
+    try:
+        return float(cleaned)
+    except Exception:
+        return float(default)
+
+
 def _now_iso():
     return datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -402,9 +433,9 @@ def _seed_from_existing_files_and_tickets(conn):
             for crs in cval.get("courses", []):
                 if not isinstance(crs, dict):
                     continue
-                dur = int(float(crs.get("duration") or 4) or 4)
-                by = float(crs.get("base_yearly_fee") or crs.get("base_fee") or 0)
-                oy = float(crs.get("offer_yearly_fee") or crs.get("our_offer_yr") or by)
+                dur = _parse_duration(crs.get("duration"), 4)
+                by = _parse_money(crs.get("base_yearly_fee") or crs.get("base_fee"), 0.0)
+                oy = _parse_money(crs.get("offer_yearly_fee") or crs.get("our_offer_yr"), by)
                 conn.execute("""
                     INSERT INTO courses_master
                     (college_key, course_name, stream, quota, duration, base_yearly_fee, base_total_package, offer_yearly_fee, our_total_package, discount_percent, discount_amount, eligibility, remarks, updated_at)
@@ -416,11 +447,11 @@ def _seed_from_existing_files_and_tickets(conn):
                     sanitize_text(crs.get("quota") or "Management Quota (2027-28 Structure)", 80),
                     dur,
                     by,
-                    float(crs.get("base_total_package") or (by * dur)),
+                    _parse_money(crs.get("base_total_package"), by * dur),
                     oy,
-                    float(crs.get("our_total_package") or (oy * dur)),
-                    float(crs.get("discount_percent") or 0),
-                    float(crs.get("discount_amount") or 0),
+                    _parse_money(crs.get("our_total_package"), oy * dur),
+                    _parse_money(crs.get("discount_percent"), 0.0),
+                    _parse_money(crs.get("discount_amount"), 0.0),
                     sanitize_text(crs.get("eligibility") or "10+2 PCM (Min 45%) | Management Quota", 120),
                     sanitize_text(crs.get("remarks") or "", 140),
                     now,
@@ -476,9 +507,9 @@ def persist_catalog_into_vault(catalog_dict):
                 for crs in cval.get("courses", []):
                     if not isinstance(crs, dict):
                         continue
-                    dur = int(float(crs.get("duration") or 4) or 4)
-                    by = float(crs.get("base_yearly_fee") or crs.get("base_fee") or 0)
-                    oy = float(crs.get("offer_yearly_fee") or crs.get("our_offer_yr") or by)
+                    dur = _parse_duration(crs.get("duration"), 4)
+                    by = _parse_money(crs.get("base_yearly_fee") or crs.get("base_fee"), 0.0)
+                    oy = _parse_money(crs.get("offer_yearly_fee") or crs.get("our_offer_yr"), by)
                     conn.execute("""
                         INSERT INTO courses_master
                         (college_key, course_name, stream, quota, duration, base_yearly_fee, base_total_package, offer_yearly_fee, our_total_package, discount_percent, discount_amount, eligibility, remarks, status, updated_at)
@@ -490,11 +521,11 @@ def persist_catalog_into_vault(catalog_dict):
                         sanitize_text(crs.get("quota") or "Management Quota (2027-28 Structure)", 80),
                         dur,
                         by,
-                        float(crs.get("base_total_package") or (by * dur)),
+                        _parse_money(crs.get("base_total_package"), by * dur),
                         oy,
-                        float(crs.get("our_total_package") or (oy * dur)),
-                        float(crs.get("discount_percent") or 0),
-                        float(crs.get("discount_amount") or 0),
+                        _parse_money(crs.get("our_total_package"), oy * dur),
+                        _parse_money(crs.get("discount_percent"), 0.0),
+                        _parse_money(crs.get("discount_amount"), 0.0),
                         sanitize_text(crs.get("eligibility") or "10+2 PCM (Min 45%) | Management Quota", 120),
                         sanitize_text(crs.get("remarks") or "", 140),
                         now,
@@ -852,9 +883,9 @@ def enqueue_staging_batch(batch_title, source_type, college_key, proposed_course
                 cname = sanitize_text(item.get("name") or item.get("course_name") or "", 120)
                 if not cname:
                     continue
-                new_base = float(item.get("base_yearly_fee") or 0)
-                new_offer = float(item.get("offer_yearly_fee") or new_base)
-                dur = int(float(item.get("duration") or 4) or 4)
+                new_base = _parse_money(item.get("base_yearly_fee"), 0.0)
+                new_offer = _parse_money(item.get("offer_yearly_fee"), new_base)
+                dur = _parse_duration(item.get("duration"), 4)
                 prev = old_map.get(cname.lower())
                 diffs.append({
                     "course_name": cname,
