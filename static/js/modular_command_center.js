@@ -1,6 +1,6 @@
 ﻿(function () {
-  if (window.__VCS_MODULAR_COMMAND_CENTER_V8__) return;
-  window.__VCS_MODULAR_COMMAND_CENTER_V8__ = true;
+  if (window.__VCS_MODULAR_COMMAND_CENTER_V9__) return;
+  window.__VCS_MODULAR_COMMAND_CENTER_V9__ = true;
 
   let currentTab = 1; // 1..7, 8 (CRM), 13 (Analytics), 14 (Bulk/Staging), 15 (Permanent DB Vault)
   let wsState = null;
@@ -41,7 +41,7 @@
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source: "mcc_v8" })
+        body: JSON.stringify({ source: "mcc_v9" })
       });
       const data = await res.json();
       if (data && data.ok && data.csrf_token) {
@@ -76,9 +76,9 @@
   }
 
   function injectStyles() {
-    if (document.getElementById("vcs-mcc-v8-css")) return;
+    if (document.getElementById("vcs-mcc-v9-css")) return;
     const st = document.createElement("style");
-    st.id = "vcs-mcc-v8-css";
+    st.id = "vcs-mcc-v9-css";
     st.textContent = `
       .vmcc-panel {
         background: linear-gradient(145deg, #0b1120 0%, #111827 100%);
@@ -1159,13 +1159,23 @@
   async function loadVaultInspectorData(toastFlag) {
     try {
       const csrf = await ensureAdminSession();
-      const r = await fetch("/api/admin/vault-inspector?_t=" + Date.now(), {
+      let r = await fetch("/api/admin/vault-inspector?_t=" + Date.now(), {
         method: "POST",
         credentials: "same-origin",
         cache: "no-store",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
         body: JSON.stringify({ table: activeVaultTable, sql: customVaultSql })
       });
+      if (r.status === 403) {
+        const freshCsrf = await ensureAdminSession();
+        r = await fetch("/api/admin/vault-inspector?_t=" + Date.now(), {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": freshCsrf },
+          body: JSON.stringify({ table: activeVaultTable, sql: customVaultSql })
+        });
+      }
       const d = await r.json();
       if (d && d.ok) {
         vaultInspectorData = d.inspector;
@@ -1234,4 +1244,5 @@
   if (document.readyState === "loading") window.addEventListener("DOMContentLoaded", boot);
   else boot();
 })();
+
 

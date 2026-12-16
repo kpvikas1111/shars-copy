@@ -625,11 +625,11 @@ def _vcs_security_and_script_injector(response):
             for _js_name in ("mobile_ticket_portal.js", "tickets_admin.js", "modular_command_center.js"):
                 html = _re_inj.sub(
                     r'(/static/js/' + _re_inj.escape(_js_name) + r')(?:\?v=[^"\']*)?',
-                    r'\1?v=vault8',
+                    r'\1?v=vault9',
                     html,
                 )
                 if _js_name not in html:
-                    inject_tags.append(f'<script src="/static/js/{_js_name}?v=vault8" defer></script>')
+                    inject_tags.append(f'<script src="/static/js/{_js_name}?v=vault9" defer></script>')
             if inject_tags:
                 block = "\n" + "\n".join(inject_tags) + "\n"
                 html = html.replace("</body>", block + "</body>", 1) if "</body>" in html else (html + block)
@@ -648,4 +648,5 @@ if __name__ == "__main__":
     if not os.environ.get("VERCEL"):
         threading.Timer(1.2, lambda: webbrowser.open("http://127.0.0.1:5000")).start()
     app.run(debug=False, port=5000)
+
 

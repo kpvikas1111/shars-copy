@@ -395,11 +395,11 @@ def sync_ticket_into_crm(ticket_dict):
 
 def _seed_from_existing_files_and_tickets(conn):
     # Seed colleges_master & courses_master from catalog.json if empty
-    cnt = conn.execute("SELECT COUNT(*) AS c FROM colleges_master").fetchone()["c"]
+    cnt = conn.execute("SELECT COUNT(*) AS c FROM courses_master").fetchone()["c"]
     if cnt == 0:
         _, _, active_cat_path, _ = _get_writable_paths()
         cat_data = {}
-        for p in (active_cat_path, REPO_CATALOG_PATH):
+        for p in (active_cat_path, REPO_CATALOG_PATH, r"C:\Projects\vasista-career-solutions\data\catalog.json", r"C:\Projects\shars\data\catalog.json"):
             if os.path.isfile(p):
                 try:
                     with open(p, "r", encoding="utf-8") as f:
@@ -1085,7 +1085,7 @@ def force_reconcile_permanent_vault():
     init_permanent_vault()
     _, _, active_cat_path, _ = _get_writable_paths()
     cat_data = {}
-    for p in (active_cat_path, REPO_CATALOG_PATH):
+    for p in (active_cat_path, REPO_CATALOG_PATH, r"C:\Projects\vasista-career-solutions\data\catalog.json", r"C:\Projects\shars\data\catalog.json"):
         if os.path.isfile(p):
             try:
                 with open(p, "r", encoding="utf-8") as f:
@@ -1106,7 +1106,6 @@ def force_reconcile_permanent_vault():
 
 
 def get_permanent_vault_inspector(table_name="clients_crm", custom_sql=""):
-    force_reconcile_permanent_vault()
     init_permanent_vault()
     db_file = os.path.abspath(_get_vault_db_path())
     db_size_kb = round(os.path.getsize(db_file) / 1024.0, 2) if os.path.isfile(db_file) else 0.0
