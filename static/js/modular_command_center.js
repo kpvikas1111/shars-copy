@@ -1,6 +1,6 @@
 ﻿(function () {
-  if (window.__VCS_MODULAR_COMMAND_CENTER_V7__) return;
-  window.__VCS_MODULAR_COMMAND_CENTER_V7__ = true;
+  if (window.__VCS_MODULAR_COMMAND_CENTER_V8__) return;
+  window.__VCS_MODULAR_COMMAND_CENTER_V8__ = true;
 
   let currentTab = 1; // 1..7, 8 (CRM), 13 (Analytics), 14 (Bulk/Staging), 15 (Permanent DB Vault)
   let wsState = null;
@@ -41,7 +41,7 @@
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source: "mcc_v7" })
+        body: JSON.stringify({ source: "mcc_v8" })
       });
       const data = await res.json();
       if (data && data.ok && data.csrf_token) {
@@ -76,9 +76,9 @@
   }
 
   function injectStyles() {
-    if (document.getElementById("vcs-mcc-v7-css")) return;
+    if (document.getElementById("vcs-mcc-v8-css")) return;
     const st = document.createElement("style");
-    st.id = "vcs-mcc-v7-css";
+    st.id = "vcs-mcc-v8-css";
     st.textContent = `
       .vmcc-panel {
         background: linear-gradient(145deg, #0b1120 0%, #111827 100%);
@@ -1157,20 +1157,69 @@
   }
 
   async function loadVaultInspectorData(toastFlag) {
-    const csrf = await ensureAdminSession();
-    const r = await fetch("/api/admin/vault-inspector", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-      body: JSON.stringify({ table: activeVaultTable, sql: customVaultSql })
-    });
-    const d = await r.json();
-    if (d && d.ok) {
-      vaultInspectorData = d.inspector;
-      if (toastFlag) showToast("Database tables refreshed.");
-      renderDynamicSlot();
+    try {
+      const csrf = await ensureAdminSession();
+      const r = await fetch("/api/admin/vault-inspector?_t=" + Date.now(), {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: JSON.stringify({ table: activeVaultTable, sql: customVaultSql })
+      });
+      const d = await r.json();
+      if (d && d.ok) {
+        vaultInspectorData = d.inspector;
+        if (toastFlag) showToast("Permanent Database synced & refreshed (" + (d.inspector.active_table || activeVaultTable) + ").");
+        renderDynamicSlot();
+      } else if (toastFlag) {
+        showToast((d && d.error) || "Failed to load database table.", true);
+      }
+    } catch (err) {
+      if (toastFlag) showToast("Network error syncing database panel.", true);
     }
   }
+
+  // Event delegation so table pills, SQL buttons & sync always fire reliably even during live re-renders
+  document.addEventListener("click", (e) => {
+    const tbBtn = e.target && e.target.closest("[data-vault-table]");
+    if (tbBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      activeVaultTable = tbBtn.getAttribute("data-vault-table");
+      customVaultSql = "";
+      loadVaultInspectorData(true);
+      return;
+    }
+    const refBtn = e.target && e.target.closest("#vmccRefreshVaultBtn");
+    if (refBtn) {
+      e.preventDefault();
+      loadVaultInspectorData(true);
+      return;
+    }
+    const sqlBtn = e.target && e.target.closest("#vmccRunVaultSqlBtn");
+    if (sqlBtn) {
+      e.preventDefault();
+      const inp = document.getElementById("vmccVaultSqlInp");
+      customVaultSql = inp ? inp.value.trim() : "";
+      loadVaultInspectorData(true);
+      return;
+    }
+    const clrBtn = e.target && e.target.closest("#vmccClearVaultSqlBtn");
+    if (clrBtn) {
+      e.preventDefault();
+      customVaultSql = "";
+      loadVaultInspectorData(true);
+      return;
+    }
+  }, true);
+
+  setInterval(() => {
+    if (!document.hidden && currentTab === 15) {
+      const sqlInp = document.getElementById("vmccVaultSqlInp");
+      if (sqlInp && document.activeElement === sqlInp) return;
+      loadVaultInspectorData(false);
+    }
+  }, 4000);
 
   function boot() {
     unblockStuckLoaders();
@@ -1185,3 +1234,4 @@
   if (document.readyState === "loading") window.addEventListener("DOMContentLoaded", boot);
   else boot();
 })();
+

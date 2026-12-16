@@ -1078,7 +1078,35 @@ def get_permanent_vault_file_path():
     return os.path.abspath(_get_vault_db_path())
 
 
+
+
+def force_reconcile_permanent_vault():
+    """Re-syncs latest catalog.json and tickets.db into vcs_permanent_vault.db immediately."""
+    init_permanent_vault()
+    _, _, active_cat_path, _ = _get_writable_paths()
+    cat_data = {}
+    for p in (active_cat_path, REPO_CATALOG_PATH):
+        if os.path.isfile(p):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    cat_data = json.load(f)
+                if cat_data:
+                    break
+            except Exception:
+                pass
+    if cat_data:
+        persist_catalog_into_vault(cat_data)
+
+    try:
+        tix, _ = list_tickets(mobile=None)
+        for t in tix:
+            sync_ticket_into_crm(t)
+    except Exception:
+        pass
+
+
 def get_permanent_vault_inspector(table_name="clients_crm", custom_sql=""):
+    force_reconcile_permanent_vault()
     init_permanent_vault()
     db_file = os.path.abspath(_get_vault_db_path())
     db_size_kb = round(os.path.getsize(db_file) / 1024.0, 2) if os.path.isfile(db_file) else 0.0
