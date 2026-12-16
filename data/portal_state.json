@@ -273,6 +273,11 @@
   "_sync_version": 1797400778127,
   "audit_logs": [
     {
+      "timestamp": "2026-12-16 11:39:12",
+      "actor": "External Master Vault",
+      "action": "Synced Vault to Runtime State (1 visible / 3 total colleges synced)"
+    },
+    {
       "timestamp": "2026-12-16 11:39:01",
       "actor": "External Master Vault",
       "action": "Synced Vault to Runtime State (1 visible / 3 total colleges synced)"
@@ -439,8 +444,42 @@
       "active": true
     }
   ],
-  "tickets": [],
+  "tickets": [
+    {
+      "id": 1,
+      "ticket_code": "TKT-2026-1001",
+      "mobile": "8431825871",
+      "name": "VIKAS",
+      "college": "",
+      "course": "",
+      "branch": "Jayanagar Metro Station (Near Dosa Camp) — 560011",
+      "visit_date": "",
+      "visit_slot": "11",
+      "notes": "",
+      "admin_reply": "COME",
+      "status": "Confirmed",
+      "created_at": "2026-12-16 11:39:40",
+      "updated_at": "2026-12-16 11:41:35",
+      "ticket_id": "TKT-2026-1001",
+      "phone": "8431825871",
+      "student_name": "VIKAS"
+    }
+  ],
   "logs": [
+    {
+      "time": "2026-12-16 11:39:40",
+      "actor": "student",
+      "role": "Student",
+      "action": "TICKET_CREATED",
+      "detail": "TKT-2026-1001 by VIKAS (89%) -> Jayanagar Metro Station (Near Dosa Camp) — 560011"
+    },
+    {
+      "time": "2026-12-16 11:39:21",
+      "actor": "superadmin",
+      "role": "Super Admin",
+      "action": "LOGIN",
+      "detail": "Authenticated as Super Admin"
+    },
     {
       "time": "2026-12-16 11:27:35",
       "actor": "superadmin",
@@ -454,6 +493,27 @@
       "role": "Student",
       "action": "TICKET_CREATED",
       "detail": "TKT-2026-1001 by Aarav Sharma (88.5%) -> Jayanagar"
+    }
+  ],
+  "one_to_one_tickets": [
+    {
+      "id": 1,
+      "ticket_code": "TKT-2026-1001",
+      "mobile": "8431825871",
+      "name": "VIKAS",
+      "college": "",
+      "course": "",
+      "branch": "Jayanagar Metro Station (Near Dosa Camp) — 560011",
+      "visit_date": "",
+      "visit_slot": "11",
+      "notes": "",
+      "admin_reply": "COME",
+      "status": "Confirmed",
+      "created_at": "2026-12-16 11:39:40",
+      "updated_at": "2026-12-16 11:41:35",
+      "ticket_id": "TKT-2026-1001",
+      "phone": "8431825871",
+      "student_name": "VIKAS"
     }
   ]
 }

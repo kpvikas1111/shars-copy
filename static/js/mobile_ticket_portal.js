@@ -7,7 +7,10 @@
   const bc = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(CHANNEL_NAME) : null;
 
   let activeMobile = normalizeMobile(localStorage.getItem(STORAGE_MOBILE_KEY) || "");
+  let userCsrfToken = "";
+  let currentRev = 0;
   let lastTicketsHash = "";
+  let isFetching = false;
   let resultsBox = null;
   let mobileInput = null;
 
@@ -27,7 +30,8 @@
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function statusBadge(status) {
@@ -60,24 +64,20 @@
     const card = findTicketStatusCard();
     if (!card) return;
 
-    // Remove any old floating widget pill if present
     const oldFab = document.getElementById("vcs-ticket-fab");
     if (oldFab) oldFab.remove();
 
-    // Update subtitle copy cleanly
     const paragraphs = card.querySelectorAll("p");
     for (const p of paragraphs) {
       if (/Ticket ID/i.test(p.textContent || "") || /4-digit PIN/i.test(p.textContent || "")) {
-        p.textContent = "Active session tickets load automatically, or enter your 10-digit Mobile Number to view updates.";
+        p.textContent = "Protected end-to-end session: enter your 10-digit Mobile Number to load and sync your live ticket updates.";
       }
     }
 
-    // Grab existing input class so our Mobile Number input matches the exact theme styling
     const existingInputs = Array.from(card.querySelectorAll("input"));
     const sampleClass = existingInputs.length > 0 ? existingInputs[0].className : "";
     const sampleStyle = existingInputs.length > 0 ? existingInputs[0].getAttribute("style") || "" : "";
 
-    // Find the grid/row container holding Ticket ID + 4-Digit PIN
     const pinInput = existingInputs.find((inp) =>
       /pin/i.test(inp.name || "") ||
       /pin/i.test(inp.id || "") ||
@@ -102,8 +102,9 @@
         rowContainer.style.gridTemplateColumns = "1fr";
         rowContainer.innerHTML = `
           <div style="width:100%;">
-            <label for="vcsMobileLookupInput" style="display:block;font-weight:700;margin-bottom:6px;font-size:0.9rem;color:#1f2937;">
-              Mobile Number
+            <label for="vcsMobileLookupInput" style="display:flex;justify-content:space-between;align-items:center;font-weight:700;margin-bottom:6px;font-size:0.9rem;color:#1f2937;">
+              <span>Mobile Number</span>
+              <span style="font-size:11px;font-weight:600;color:#059669;">🔒 Session-Protected</span>
             </label>
             <input
               id="vcsMobileLookupInput"
@@ -123,8 +124,9 @@
       const firstWrap = existingInputs[0].closest("div") || existingInputs[0].parentElement;
       if (firstWrap) {
         firstWrap.innerHTML = `
-          <label for="vcsMobileLookupInput" style="display:block;font-weight:700;margin-bottom:6px;font-size:0.9rem;color:#1f2937;">
-            Mobile Number
+          <label for="vcsMobileLookupInput" style="display:flex;justify-content:space-between;align-items:center;font-weight:700;margin-bottom:6px;font-size:0.9rem;color:#1f2937;">
+            <span>Mobile Number</span>
+            <span style="font-size:11px;font-weight:600;color:#059669;">🔒 Session-Protected</span>
           </label>
           <input
             id="vcsMobileLookupInput"
@@ -145,12 +147,10 @@
       mobileInput.value = activeMobile;
     }
 
-    // Bind the native "View Ticket Updates" button
     const buttons = Array.from(card.querySelectorAll("button, input[type='submit']"));
     const viewBtn = buttons.find((b) => /view ticket updates/i.test(b.textContent || b.value || "")) || buttons[0];
 
     if (viewBtn) {
-      // Clone button to strip legacy PIN/Ticket-ID event listeners cleanly
       const cleanBtn = viewBtn.cloneNode(true);
       cleanBtn.type = "button";
       viewBtn.parentNode.replaceChild(cleanBtn, viewBtn);
@@ -161,7 +161,6 @@
         handleLookupSubmit();
       });
 
-      // Create results mount area directly below the button inside the same card
       resultsBox = document.getElementById("vcsMobileTicketResults");
       if (!resultsBox) {
         resultsBox = document.createElement("div");
@@ -181,7 +180,6 @@
       });
     }
 
-    // Intercept parent form submit if wrapped in <form>
     const parentForm = card.closest("form") || card.querySelector("form");
     if (parentForm) {
       parentForm.addEventListener("submit", (e) => {
@@ -192,6 +190,21 @@
         }
       }, true);
     }
+  }
+
+  async function establishSignedMobileSession(mobile) {
+    const res = await fetch("/api/tickets/session", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mobile })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error((data && data.error) || "Unable to verify mobile session.");
+    }
+    userCsrfToken = data.csrf_token || "";
+    return data;
   }
 
   async function handleLookupSubmit() {
@@ -207,8 +220,16 @@
 
     activeMobile = norm;
     localStorage.setItem(STORAGE_MOBILE_KEY, activeMobile);
+    currentRev = 0;
     lastTicketsHash = "";
-    await fetchAndRenderTickets(false);
+    renderMessage("Verifying encrypted session & syncing tickets for +91 " + activeMobile + "...", false);
+
+    try {
+      await establishSignedMobileSession(activeMobile);
+      await fetchAndRenderTickets(false);
+    } catch (err) {
+      renderMessage(err.message || "Session verification failed.", true);
+    }
   }
 
   function renderMessage(msg, isError) {
@@ -226,18 +247,40 @@
   }
 
   async function fetchAndRenderTickets(silent) {
-    if (!isValidMobile(activeMobile)) return;
-    if (!silent) {
-      renderMessage("Loading live ticket updates for +91 " + activeMobile + "...", false);
-    }
+    if (!isValidMobile(activeMobile) || isFetching) return;
+    isFetching = true;
 
     try {
-      const res = await fetch("/api/tickets?mobile=" + encodeURIComponent(activeMobile) + "&_t=" + Date.now(), {
-        cache: "no-store"
+      if (!userCsrfToken) {
+        await establishSignedMobileSession(activeMobile);
+      }
+
+      const url = "/api/tickets?mobile=" + encodeURIComponent(activeMobile) +
+        "&rev=" + encodeURIComponent(currentRev) + "&_t=" + Date.now();
+      const res = await fetch(url, {
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: userCsrfToken ? { "X-CSRF-Token": userCsrfToken } : {}
       });
+
+      if (res.status === 401 || res.status === 403) {
+        await establishSignedMobileSession(activeMobile);
+        isFetching = false;
+        return fetchAndRenderTickets(silent);
+      }
+
       const data = await res.json();
       if (!data || !data.ok) {
         if (!silent) renderMessage((data && data.error) || "Unable to fetch tickets.", true);
+        return;
+      }
+
+      if (typeof data.rev === "number") {
+        currentRev = data.rev;
+      }
+
+      // Fast-path: zero DOM changes if server revision is unchanged
+      if (data.unchanged && silent) {
         return;
       }
 
@@ -249,6 +292,8 @@
       renderTicketList(tickets);
     } catch (err) {
       if (!silent) renderMessage("Connection error while checking tickets. Please try again.", true);
+    } finally {
+      isFetching = false;
     }
   }
 
@@ -262,15 +307,23 @@
           <div style="font-weight:700;color:#1c1917;font-size:14px;margin-bottom:4px;">
             No tickets found for +91 ${esc(activeMobile)}
           </div>
-          <div style="font-size:13px;color:#57534e;">
-            Book an office visit or 1-to-1 counselling slot using this mobile number and it will appear here instantly.
+          <div style="font-size:13px;color:#57534e;margin-bottom:8px;">
+            Book an office visit or 1-to-1 counselling slot using this mobile number and it will sync here automatically.
           </div>
+          <button type="button" id="vcsClearSessionBtn" style="background:none;border:1px solid #d6d3d1;color:#57534e;border-radius:6px;padding:4px 10px;font-size:11.5px;cursor:pointer;">
+            Lock / Switch Mobile Number
+          </button>
         </div>
       `;
+      bindSessionLockButton();
       return;
     }
 
     const itemsHtml = tickets.map((t) => {
+      const verifiedPill = t.verified
+        ? `<span title="SHA-256 Tamper-Evident Verified" style="font-size:10.5px;font-weight:700;color:#047857;background:#ecfdf5;border:1px solid #a7f3d0;padding:2px 7px;border-radius:999px;">✓ Verified</span>`
+        : "";
+
       const replyHtml = t.admin_reply
         ? `<div style="margin-top:8px;padding:9px 12px;border-radius:8px;background:#ecfdf5;border-left:3px solid #10b981;color:#065f46;font-size:13px;">
              <strong>Counsellor Update:</strong> ${esc(t.admin_reply)}
@@ -282,9 +335,10 @@
       return `
         <div style="background:#ffffff;border:1px solid #e7e5e4;border-radius:12px;padding:13px 15px;margin-bottom:10px;box-shadow:0 2px 6px rgba(0,0,0,0.04);">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
-            <div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <span style="font-weight:800;color:#1c1917;font-size:14px;">${esc(t.ticket_code)}</span>
-              <span style="font-size:13px;color:#57534e;margin-left:6px;">• ${esc(t.name)}</span>
+              <span style="font-size:13px;color:#57534e;">• ${esc(t.name)}</span>
+              ${verifiedPill}
             </div>
             <span style="padding:3px 10px;border-radius:999px;font-size:11.5px;font-weight:700;${statusBadge(t.status)}">
               ${esc(t.status)}
@@ -310,32 +364,67 @@
 
     resultsBox.innerHTML = `
       <div style="border-top:1px solid #e7e5e4;padding-top:12px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-size:12.5px;color:#44403c;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:10px;font-size:12.5px;color:#44403c;">
           <span>Showing <strong>${tickets.length}</strong> ticket(s) for <strong>+91 ${esc(activeMobile)}</strong></span>
-          <span style="color:#059669;font-weight:700;">● Live Synced</span>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span style="color:#059669;font-weight:700;">● E2E Synced</span>
+            <button type="button" id="vcsClearSessionBtn" style="background:none;border:1px solid #d6d3d1;color:#57534e;border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer;">Lock</button>
+          </div>
         </div>
         ${itemsHtml}
       </div>
     `;
+
+    bindSessionLockButton();
 
     resultsBox.querySelectorAll(".vcs-inline-cancel-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const tid = btn.getAttribute("data-id");
         btn.disabled = true;
         btn.textContent = "Cancelling...";
-        await fetch("/api/tickets/update", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: tid, status: "Cancelled" })
-        });
-        broadcastSync();
-        lastTicketsHash = "";
-        await fetchAndRenderTickets(false);
+        try {
+          const res = await fetch("/api/tickets/cancel", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: {
+              "Content-Type": "application/json",
+              "X-CSRF-Token": userCsrfToken
+            },
+            body: JSON.stringify({ id: tid })
+          });
+          if (res.ok) {
+            broadcastSync();
+            currentRev = 0;
+            lastTicketsHash = "";
+            await fetchAndRenderTickets(false);
+          } else {
+            btn.disabled = false;
+            btn.textContent = "Cancel Ticket";
+          }
+        } catch (_) {
+          btn.disabled = false;
+          btn.textContent = "Cancel Ticket";
+        }
       });
     });
   }
 
-  // Intercept any native ticket-booking form submission on the page so mobile number auto-syncs
+  function bindSessionLockButton() {
+    const lockBtn = document.getElementById("vcsClearSessionBtn");
+    if (!lockBtn) return;
+    lockBtn.addEventListener("click", async () => {
+      activeMobile = "";
+      userCsrfToken = "";
+      currentRev = 0;
+      lastTicketsHash = "";
+      localStorage.removeItem(STORAGE_MOBILE_KEY);
+      if (mobileInput) mobileInput.value = "";
+      await fetch("/api/tickets/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+      if (resultsBox) resultsBox.innerHTML = "";
+    });
+  }
+
+  // Intercept native ticket booking forms so they sync immediately into SQLite + signed mobile session
   document.addEventListener("submit", async (e) => {
     const form = e.target;
     if (!(form instanceof HTMLFormElement)) return;
@@ -351,7 +440,6 @@
         localStorage.setItem(STORAGE_MOBILE_KEY, activeMobile);
         if (mobileInput) mobileInput.value = activeMobile;
 
-        // Also mirror directly to /api/tickets so Admin Panel sees it immediately
         const fd = new FormData(form);
         const payload = {
           mobile: mob,
@@ -365,17 +453,19 @@
         };
         fetch("/api/tickets", {
           method: "POST",
+          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload)
-        }).then(() => {
+        }).then((r) => r.json()).then((d) => {
+          if (d && d.csrf_token) userCsrfToken = d.csrf_token;
           broadcastSync();
+          currentRev = 0;
           setTimeout(() => fetchAndRenderTickets(false), 350);
         }).catch(() => {});
       }
     }
   }, true);
 
-  // Instant cross-tab sync when Admin Panel updates a ticket
   if (bc) {
     bc.onmessage = (ev) => {
       if (ev && ev.data && ev.data.type === "tickets_updated") {
@@ -392,12 +482,14 @@
   window.addEventListener("DOMContentLoaded", () => {
     transformNativeCard();
     if (isValidMobile(activeMobile)) {
-      fetchAndRenderTickets(false);
+      establishSignedMobileSession(activeMobile)
+        .then(() => fetchAndRenderTickets(false))
+        .catch(() => {});
     }
     setInterval(() => {
       if (!document.hidden && isValidMobile(activeMobile)) {
         fetchAndRenderTickets(true);
       }
-    }, 3500);
+    }, 3000);
   });
 })();

@@ -8,14 +8,22 @@
   let allTickets = [];
   let filterStatus = "ALL";
   let searchQuery = "";
+  let currentRev = 0;
   let lastHash = "";
+  let isSyncing = false;
+
+  function getAdminCsrf() {
+    const meta = document.querySelector('meta[name="vcs-admin-csrf"]');
+    return meta ? meta.getAttribute("content") || "" : "";
+  }
 
   function esc(str) {
     return String(str || "")
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function broadcastSync() {
@@ -26,10 +34,26 @@
   }
 
   async function loadAllTickets(forceRender) {
+    if (isSyncing) return;
+    isSyncing = true;
     try {
-      const res = await fetch("/api/tickets?all=1&_t=" + Date.now(), { cache: "no-store" });
+      const revParam = forceRender ? 0 : currentRev;
+      const res = await fetch("/api/tickets?all=1&rev=" + encodeURIComponent(revParam) + "&_t=" + Date.now(), {
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "X-CSRF-Token": getAdminCsrf() }
+      });
       const data = await res.json();
-      if (data && data.ok && Array.isArray(data.tickets)) {
+      if (!data || !data.ok) return;
+
+      if (typeof data.rev === "number") {
+        currentRev = data.rev;
+      }
+      if (data.unchanged && !forceRender) {
+        return;
+      }
+
+      if (Array.isArray(data.tickets)) {
         const hash = JSON.stringify(data.tickets);
         const activeEl = document.activeElement;
         const isTyping = activeEl && activeEl.closest("#vcs-admin-ticket-desk") &&
@@ -42,7 +66,9 @@
         }
       }
     } catch (err) {
-      console.warn("Admin ticket sync error:", err);
+      console.warn("Admin ticket sync retry:", err);
+    } finally {
+      isSyncing = false;
     }
   }
 
@@ -208,6 +234,7 @@
             <div>
               <span style="font-weight:800;color:#fde68a;font-size:14px;">${esc(t.ticket_code)}</span>
               <span style="font-size:13px;font-weight:700;margin-left:6px;">${esc(t.name)}</span>
+              ${t.verified ? `<span style="font-size:10px;color:#6ee7b7;margin-left:4px;" title="SHA-256 Verified">🔒</span>` : ""}
             </div>
             <a href="tel:+91${esc(t.mobile)}" style="font-size:12.5px;font-weight:800;color:#6ee7b7;text-decoration:none;background:rgba(16,185,129,0.12);padding:3px 9px;border-radius:999px;">
               📱 +91 ${esc(t.mobile)}
@@ -258,10 +285,10 @@
       <div class="vcs-adm-top">
         <div>
           <div style="font-size:16px;font-weight:800;color:#fde68a;display:flex;align-items:center;gap:8px;">
-            <span>🎟️ Live Ticketing &amp; Office-Visit Queue (Synced with User Mobile Portal)</span>
+            <span>🔒 E2E Protected Ticketing &amp; Office-Visit Queue</span>
           </div>
           <div style="font-size:12px;color:#94a3b8;margin-top:2px;">
-            Any status or reply saved here updates immediately on the student's mobile-number ticket dashboard.
+            CSRF-protected &amp; SHA-256 signed. Changes sync immediately to the student's mobile-number dashboard.
           </div>
         </div>
         <div style="display:flex;gap:8px;align-items:center;">
@@ -313,7 +340,11 @@
         };
         await fetch("/api/tickets/update", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": getAdminCsrf()
+          },
           body: JSON.stringify(payload)
         });
         broadcastSync();
@@ -324,7 +355,11 @@
         delBtn.disabled = true;
         await fetch("/api/tickets/delete", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": getAdminCsrf()
+          },
           body: JSON.stringify({ id: tid })
         });
         broadcastSync();
@@ -350,6 +385,6 @@
     loadAllTickets(true);
     setInterval(() => {
       if (!document.hidden) loadAllTickets(false);
-    }, 4000);
+    }, 3000);
   });
 })();
