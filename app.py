@@ -104,6 +104,14 @@ def _sync_tickets_after_native_post(response):
 
 
 
+
+
+
+
+
+
+
+
 # --- VCS_E2E_TICKETS_START ---
 import hmac as _vcs_hmac
 import json as _vcs_json
@@ -221,11 +229,9 @@ def _unified_admin_view():
 
     meta_tag = f'<meta name="vcs-admin-csrf" content="{admin_csrf}">'
     if "</head>" in html_out:
-        html_out = html_out.replace("</head>", f"{meta_tag}
-</head>", 1)
+        html_out = html_out.replace("</head>", meta_tag + "\n</head>", 1)
     else:
-        html_out = meta_tag + "
-" + html_out
+        html_out = meta_tag + "\n" + html_out
 
     resp = _vcs_make_resp(html_out)
     return _attach_session_cookie(resp, _ADMIN_COOKIE, admin_tok, max_age=43200)
@@ -276,7 +282,6 @@ def _api_tickets_collection():
         if not _vcs_valid_mobile(req_mobile):
             return _vcs_jsonify({"ok": False, "error": "Valid 10-digit mobile number required."}), 400
 
-        # End-to-End Session Isolation: caller must hold signed session for this mobile (or be Admin)
         if not admin_claims:
             if not user_claims or user_claims.get("mobile") != req_mobile:
                 return _vcs_jsonify({"ok": False, "error": "Session not verified for this mobile number."}), 403
@@ -288,7 +293,6 @@ def _api_tickets_collection():
         tickets, rev = _vcs_list_tickets(mobile=req_mobile)
         return _vcs_jsonify({"ok": True, "tickets": tickets, "count": len(tickets), "rev": rev})
 
-    # POST: Create new ticket (rate-limited + automatically binds signed mobile session)
     if not _vcs_rate_limit(f"create:{_client_ip()}", max_hits=8, window_seconds=300):
         return _vcs_jsonify({"ok": False, "error": "Rate limit reached. Please wait before submitting another ticket."}), 429
 
