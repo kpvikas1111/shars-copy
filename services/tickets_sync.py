@@ -111,6 +111,7 @@ def compute_ticket_integrity(ticket_row, msg_count=0):
         str(ticket_row.get("mobile", "")),
         str(ticket_row.get("name", "")),
         str(ticket_row.get("branch", "")),
+        str(ticket_row.get("counselor", "")),
         str(ticket_row.get("visit_date", "")),
         str(ticket_row.get("visit_slot", "")),
         str(ticket_row.get("status", "")),
@@ -120,7 +121,7 @@ def compute_ticket_integrity(ticket_row, msg_count=0):
     return hmac.new(get_signing_secret(), canonical, hashlib.sha256).hexdigest()[:24]
 
 
-def check_rate_limit(bucket_key, max_hits=40, window_seconds=60):
+def check_rate_limit(bucket_key, max_hits=60, window_seconds=60):
     now = time.time()
     with _LOCK:
         hits = [t for t in _RATE_BUCKETS.get(bucket_key, []) if (now - t) < window_seconds]
@@ -210,6 +211,7 @@ def init_tickets_db():
                     college TEXT DEFAULT '',
                     course TEXT DEFAULT '',
                     branch TEXT DEFAULT 'Jayanagar (Near Metro Station)',
+                    counselor TEXT DEFAULT 'Vikas Vasista (Founder)',
                     visit_date TEXT DEFAULT '',
                     visit_slot TEXT DEFAULT '',
                     notes TEXT DEFAULT '',
@@ -226,6 +228,8 @@ def init_tickets_db():
                 conn.execute("ALTER TABLE vcs_tickets ADD COLUMN integrity_hash TEXT DEFAULT ''")
             if "last_sender" not in cols:
                 conn.execute("ALTER TABLE vcs_tickets ADD COLUMN last_sender TEXT DEFAULT 'client'")
+            if "counselor" not in cols:
+                conn.execute("ALTER TABLE vcs_tickets ADD COLUMN counselor TEXT DEFAULT 'Vikas Vasista (Founder)'")
 
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS vcs_ticket_messages (
@@ -322,6 +326,7 @@ def _upsert_external_record(conn, d, fallback_idx):
     college = sanitize_text(d.get("college") or d.get("preferred_college") or d.get("institute") or "", 120)
     course = sanitize_text(d.get("course") or d.get("preferred_course") or d.get("program") or "", 80)
     branch = sanitize_text(d.get("branch") or d.get("office") or d.get("center") or "Jayanagar (Near Metro Station)", 80)
+    counselor = sanitize_text(d.get("counselor") or d.get("assigned_counselor") or "Vikas Vasista (Founder)", 80)
     visit_date = sanitize_text(d.get("visit_date") or d.get("date") or d.get("preferred_date") or "", 30)
     visit_slot = sanitize_text(d.get("visit_slot") or d.get("slot") or d.get("time_slot") or d.get("time") or "", 40)
     notes = sanitize_text(d.get("notes") or d.get("query") or d.get("message") or d.get("remarks") or "", 600)
@@ -339,6 +344,7 @@ def _upsert_external_record(conn, d, fallback_idx):
             "mobile": mob,
             "name": name,
             "branch": branch,
+            "counselor": counselor,
             "visit_date": visit_date,
             "visit_slot": visit_slot,
             "status": status,
@@ -346,9 +352,9 @@ def _upsert_external_record(conn, d, fallback_idx):
         }, msg_count=msg_cnt)
         conn.execute("""
             INSERT INTO vcs_tickets
-            (ticket_code, mobile, name, college, course, branch, visit_date, visit_slot, notes, admin_reply, status, last_sender, integrity_hash, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (raw_code, mob, name, college, course, branch, visit_date, visit_slot, notes, admin_reply, status, last_sender, ihash, created_at, updated_at))
+            (ticket_code, mobile, name, college, course, branch, counselor, visit_date, visit_slot, notes, admin_reply, status, last_sender, integrity_hash, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (raw_code, mob, name, college, course, branch, counselor, visit_date, visit_slot, notes, admin_reply, status, last_sender, ihash, created_at, updated_at))
         if notes:
             conn.execute(
                 "INSERT INTO vcs_ticket_messages (ticket_code, sender_role, sender_name, message, created_at) VALUES (?, 'client', ?, ?, ?)",
@@ -438,6 +444,7 @@ def _mirror_to_json(all_tickets):
 
 def _attach_thread_and_verification(conn, row_dict):
     d = dict(row_dict)
+    d["counselor"] = d.get("counselor") or "Vikas Vasista (Founder)"
     msgs = conn.execute(
         "SELECT id, sender_role, sender_name, message, created_at FROM vcs_ticket_messages WHERE ticket_code = ? ORDER BY id ASC",
         (d["ticket_code"],)
@@ -490,6 +497,7 @@ def create_ticket(payload):
     college = sanitize_text(payload.get("college") or payload.get("preferred_college") or "", 120)
     course = sanitize_text(payload.get("course") or payload.get("preferred_course") or "", 80)
     branch = sanitize_text(payload.get("branch") or payload.get("office") or "Jayanagar (Near Metro Station)", 80)
+    counselor = sanitize_text(payload.get("counselor") or "Vikas Vasista (Founder)", 80)
     visit_date = sanitize_text(payload.get("visit_date") or payload.get("date") or payload.get("preferred_date") or "", 30)
     visit_slot = sanitize_text(payload.get("visit_slot") or payload.get("slot") or payload.get("time_slot") or "", 40)
     notes = sanitize_text(payload.get("notes") or payload.get("query") or payload.get("message") or "", 600)
@@ -508,6 +516,7 @@ def create_ticket(payload):
                 "mobile": mobile,
                 "name": name,
                 "branch": branch,
+                "counselor": counselor,
                 "visit_date": visit_date,
                 "visit_slot": visit_slot,
                 "status": "Pending",
@@ -517,9 +526,9 @@ def create_ticket(payload):
 
             conn.execute("""
                 INSERT INTO vcs_tickets
-                (ticket_code, mobile, name, college, course, branch, visit_date, visit_slot, notes, admin_reply, status, last_sender, integrity_hash, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'Pending', 'client', ?, ?, ?)
-            """, (ticket_code, mobile, name, college, course, branch, visit_date, visit_slot, notes, ihash, now, now))
+                (ticket_code, mobile, name, college, course, branch, counselor, visit_date, visit_slot, notes, admin_reply, status, last_sender, integrity_hash, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'Pending', 'client', ?, ?, ?)
+            """, (ticket_code, mobile, name, college, course, branch, counselor, visit_date, visit_slot, notes, ihash, now, now))
 
             if notes:
                 conn.execute(
@@ -565,7 +574,7 @@ def append_ticket_reply(ticket_id, message_text, sender_role, owner_mobile=None)
                 sender_name = row["name"] or "Student"
             else:
                 sender_role = "admin"
-                sender_name = "Counsellor Desk"
+                sender_name = row["counselor"] or "Counsellor Desk"
 
             now = _now_iso()
             code = row["ticket_code"]
@@ -654,9 +663,11 @@ def update_ticket_admin(ticket_id, payload):
     init_tickets_db()
     field_limits = {
         "name": 80,
+        "mobile": 15,
         "college": 120,
         "course": 80,
         "branch": 80,
+        "counselor": 80,
         "visit_date": 30,
         "visit_slot": 40,
         "notes": 600,
@@ -684,6 +695,10 @@ def update_ticket_admin(ticket_id, payload):
             for field, max_len in field_limits.items():
                 if field in payload and payload[field] is not None:
                     clean_val = sanitize_text(payload[field], max_len)
+                    if field == "mobile":
+                        clean_val = normalize_mobile(clean_val)
+                        if not is_valid_mobile(clean_val):
+                            raise ValueError("Invalid 10-digit mobile number.")
                     if field == "status" and clean_val not in ALLOWED_STATUSES:
                         raise ValueError(f"Invalid status '{clean_val}'.")
                     merged[field] = clean_val
@@ -696,8 +711,8 @@ def update_ticket_admin(ticket_id, payload):
             new_reply = sanitize_text(payload.get("admin_reply") or "", 600)
             if new_reply and new_reply != (existing["admin_reply"] or "").strip():
                 conn.execute(
-                    "INSERT INTO vcs_ticket_messages (ticket_code, sender_role, sender_name, message, created_at) VALUES (?, 'admin', 'Counsellor Desk', ?, ?)",
-                    (code, new_reply, now)
+                    "INSERT INTO vcs_ticket_messages (ticket_code, sender_role, sender_name, message, created_at) VALUES (?, 'admin', ?, ?, ?)",
+                    (code, merged.get("counselor") or "Counsellor Desk", new_reply, now)
                 )
                 merged["last_sender"] = "admin"
                 updates.append("last_sender = ?")
@@ -778,7 +793,7 @@ def get_portal_modules():
 
     settings = state.get("portal_settings") if isinstance(state.get("portal_settings"), dict) else {}
     merged_settings = {
-        "announcement": sanitize_text(settings.get("announcement") or state.get("announcement") or "2026 Management Quota & Direct Admissions Open — Jayanagar & Sanjaynagar Offices", 240),
+        "announcement": sanitize_text(settings.get("announcement") or state.get("announcement") or "2027-28 Management Quota & Direct Admissions Open — Jayanagar & Sanjaynagar Offices", 240),
         "whatsapp": normalize_mobile(settings.get("whatsapp") or state.get("whatsapp") or "8431825871") or "8431825871",
         "jayanagar_address": sanitize_text(settings.get("jayanagar_address") or "Jayanagar 4th Block, Near Jayanagar Metro Station, Bengaluru", 180),
         "sanjaynagar_address": sanitize_text(settings.get("sanjaynagar_address") or "Sanjaynagar Main Road, Near RMV 2nd Stage, Bengaluru", 180),
@@ -833,6 +848,7 @@ def save_portal_modules(payload):
                     "name": name,
                     "location": sanitize_text(c.get("location") or "Bengaluru", 80),
                     "courses": sanitize_text(c.get("courses") or c.get("course") or "B.E. / B.Tech", 120),
+                    "year_fee": sanitize_text(c.get("year_fee") or "", 60),
                     "package_fee": sanitize_text(c.get("package_fee") or c.get("fee") or "", 60),
                     "discount": sanitize_text(c.get("discount") or "", 40),
                     "visible": bool(c.get("visible", True)),
