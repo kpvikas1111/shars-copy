@@ -3,6 +3,8 @@ __pycache__/
 venv/
 .venv/
 .vercel
-
-.vercel
 .env*
+*.bak*
+*.db
+data/snapshots/
+.agents/
