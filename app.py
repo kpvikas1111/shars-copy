@@ -124,6 +124,10 @@ def _sync_tickets_after_native_post(response):
 
 
 
+
+
+
+
 # --- VCS_E2E_TICKETS_START ---
 import hmac as _vcs_hmac
 import json as _vcs_json
@@ -144,6 +148,14 @@ from services.tickets_sync import (
     update_ticket_admin as _vcs_update_ticket_admin,
     verify_token as _vcs_verify_token,
 )
+from services.admin_modules_sync import (
+    get_full_workspace_state as _vcs_get_workspace,
+    publish_ocr_courses as _vcs_publish_ocr,
+    run_full_sync_check as _vcs_run_full_sync,
+    save_catalog_data as _vcs_save_catalog,
+    save_portal_content as _vcs_save_portal_content,
+    save_rbac_settings as _vcs_save_rbac,
+)
 
 _vcs_init_tickets()
 
@@ -152,7 +164,9 @@ _ADMIN_COOKIE = "vcs_admin_session"
 
 _override_paths = {
     "/admin", "/admin/", "/vcs-admin",
-    "/api/admin/unlock",
+    "/api/admin/unlock", "/api/admin/workspace", "/api/admin/catalog",
+    "/api/admin/ocr-publish", "/api/admin/portal-content", "/api/admin/rbac",
+    "/api/sync/all",
     "/api/tickets", "/api/tickets/session", "/api/tickets/logout",
     "/api/tickets/reply", "/api/tickets/cancel", "/api/tickets/update", "/api/tickets/delete",
 }
@@ -265,15 +279,80 @@ def _api_admin_unlock():
     return _attach_session_cookie(resp, _ADMIN_COOKIE, admin_tok, max_age=43200)
 
 
+def _api_admin_workspace():
+    admin_claims = _get_admin_claims()
+    if not admin_claims:
+        return _vcs_jsonify({"ok": False, "error": "Admin session required."}), 403
+    return _vcs_jsonify({"ok": True, "workspace": _vcs_get_workspace()})
+
+
+def _api_admin_catalog():
+    admin_claims = _get_admin_claims()
+    if not admin_claims or not _check_csrf(admin_claims):
+        return _vcs_jsonify({"ok": False, "error": "Admin CSRF validation failed."}), 403
+    payload = _vcs_req.get_json(silent=True) or {}
+    try:
+        ws = _vcs_save_catalog(payload)
+        return _vcs_jsonify({"ok": True, "workspace": ws})
+    except ValueError as ve:
+        return _vcs_jsonify({"ok": False, "error": str(ve)}), 400
+
+
+def _api_admin_ocr_publish():
+    admin_claims = _get_admin_claims()
+    if not admin_claims or not _check_csrf(admin_claims):
+        return _vcs_jsonify({"ok": False, "error": "Admin CSRF validation failed."}), 403
+    payload = _vcs_req.get_json(silent=True) or {}
+    try:
+        ws = _vcs_publish_ocr(
+            payload.get("college_key"),
+            payload.get("courses") or [],
+            replace_existing=bool(payload.get("replace_existing")),
+        )
+        return _vcs_jsonify({"ok": True, "workspace": ws})
+    except ValueError as ve:
+        return _vcs_jsonify({"ok": False, "error": str(ve)}), 400
+
+
+def _api_admin_portal_content():
+    admin_claims = _get_admin_claims()
+    if not admin_claims or not _check_csrf(admin_claims):
+        return _vcs_jsonify({"ok": False, "error": "Admin CSRF validation failed."}), 403
+    payload = _vcs_req.get_json(silent=True) or {}
+    try:
+        ws = _vcs_save_portal_content(payload)
+        return _vcs_jsonify({"ok": True, "workspace": ws})
+    except ValueError as ve:
+        return _vcs_jsonify({"ok": False, "error": str(ve)}), 400
+
+
+def _api_admin_rbac():
+    admin_claims = _get_admin_claims()
+    if not admin_claims or not _check_csrf(admin_claims):
+        return _vcs_jsonify({"ok": False, "error": "Admin CSRF validation failed."}), 403
+    payload = _vcs_req.get_json(silent=True) or {}
+    try:
+        ws = _vcs_save_rbac(payload)
+        return _vcs_jsonify({"ok": True, "workspace": ws})
+    except ValueError as ve:
+        return _vcs_jsonify({"ok": False, "error": str(ve)}), 400
+
+
+def _api_sync_all():
+    admin_claims = _get_admin_claims()
+    if not admin_claims or not _check_csrf(admin_claims):
+        return _vcs_jsonify({"ok": False, "error": "Admin CSRF validation failed."}), 403
+    ws = _vcs_run_full_sync()
+    return _vcs_jsonify({"ok": True, "workspace": ws})
+
+
 def _api_tickets_session():
     if not _vcs_rate_limit(f"sess:{_client_ip()}", max_hits=40, window_seconds=60):
         return _vcs_jsonify({"ok": False, "error": "Too many verification attempts. Please wait a minute."}), 429
-
     payload = _vcs_req.get_json(silent=True) or {}
     mob = _vcs_norm_mobile(payload.get("mobile"))
     if not _vcs_valid_mobile(mob):
         return _vcs_jsonify({"ok": False, "error": "Enter a valid 10-digit Indian mobile number."}), 400
-
     user_csrf = _vcs_os.urandom(16).hex()
     tok = _vcs_sign_token({"role": "user", "mobile": mob, "csrf": user_csrf}, ttl_seconds=86400 * 7)
     resp = _vcs_make_resp(_vcs_jsonify({"ok": True, "mobile": mob, "csrf_token": user_csrf}))
@@ -336,25 +415,20 @@ def _api_tickets_collection():
 def _api_tickets_reply():
     if not _vcs_rate_limit(f"reply:{_client_ip()}", max_hits=60, window_seconds=60):
         return _vcs_jsonify({"ok": False, "error": "Too many messages sent quickly. Please wait a moment."}), 429
-
     payload = _vcs_req.get_json(silent=True) or {}
     tid = payload.get("id") or payload.get("ticket_code")
     msg = payload.get("message") or ""
     if not tid:
         return _vcs_jsonify({"ok": False, "error": "Missing ticket id."}), 400
-
     admin_claims = _get_admin_claims()
     user_claims = _get_user_claims()
-
     try:
         if admin_claims and _check_csrf(admin_claims):
             updated, rev = _vcs_append_ticket_reply(tid, msg, sender_role="admin")
             return _vcs_jsonify({"ok": True, "ticket": updated, "rev": rev})
-
         if user_claims and _check_csrf(user_claims):
             updated, rev = _vcs_append_ticket_reply(tid, msg, sender_role="client", owner_mobile=user_claims["mobile"])
             return _vcs_jsonify({"ok": True, "ticket": updated, "rev": rev})
-
         return _vcs_jsonify({"ok": False, "error": "Invalid or expired security token."}), 403
     except PermissionError as pe:
         return _vcs_jsonify({"ok": False, "error": str(pe)}), 403
@@ -368,12 +442,10 @@ def _api_tickets_cancel_user():
     user_claims = _get_user_claims()
     if not user_claims or not _check_csrf(user_claims):
         return _vcs_jsonify({"ok": False, "error": "Invalid or expired user security token."}), 403
-
     payload = _vcs_req.get_json(silent=True) or {}
     tid = payload.get("id") or payload.get("ticket_code")
     if not tid:
         return _vcs_jsonify({"ok": False, "error": "Missing ticket id."}), 400
-
     try:
         updated, rev = _vcs_cancel_user_ticket(tid, user_claims["mobile"])
         return _vcs_jsonify({"ok": True, "ticket": updated, "rev": rev})
@@ -389,7 +461,6 @@ def _api_tickets_update_admin():
     admin_claims = _get_admin_claims()
     if not admin_claims or not _check_csrf(admin_claims):
         return _vcs_jsonify({"ok": False, "error": "Admin authorization or CSRF check failed."}), 403
-
     payload = _vcs_req.get_json(silent=True) or {}
     tid = payload.get("id") or payload.get("ticket_code")
     if not tid:
@@ -407,7 +478,6 @@ def _api_tickets_delete_admin():
     admin_claims = _get_admin_claims()
     if not admin_claims or not _check_csrf(admin_claims):
         return _vcs_jsonify({"ok": False, "error": "Admin authorization or CSRF check failed."}), 403
-
     payload = _vcs_req.get_json(silent=True) or {}
     tid = payload.get("id") or payload.get("ticket_code")
     if not tid:
@@ -417,6 +487,13 @@ def _api_tickets_delete_admin():
 
 
 app.add_url_rule("/api/admin/unlock", endpoint="vcs_api_admin_unlock", view_func=_api_admin_unlock, methods=["POST"])
+app.add_url_rule("/api/admin/workspace", endpoint="vcs_api_admin_workspace", view_func=_api_admin_workspace, methods=["GET"])
+app.add_url_rule("/api/admin/catalog", endpoint="vcs_api_admin_catalog", view_func=_api_admin_catalog, methods=["POST"])
+app.add_url_rule("/api/admin/ocr-publish", endpoint="vcs_api_admin_ocr_publish", view_func=_api_admin_ocr_publish, methods=["POST"])
+app.add_url_rule("/api/admin/portal-content", endpoint="vcs_api_admin_portal_content", view_func=_api_admin_portal_content, methods=["POST"])
+app.add_url_rule("/api/admin/rbac", endpoint="vcs_api_admin_rbac", view_func=_api_admin_rbac, methods=["POST"])
+app.add_url_rule("/api/sync/all", endpoint="vcs_api_sync_all", view_func=_api_sync_all, methods=["POST"])
+
 app.add_url_rule("/api/tickets/session", endpoint="vcs_api_tickets_session", view_func=_api_tickets_session, methods=["POST"])
 app.add_url_rule("/api/tickets/logout", endpoint="vcs_api_tickets_logout", view_func=_api_tickets_logout, methods=["POST"])
 app.add_url_rule("/api/tickets", endpoint="vcs_api_tickets", view_func=_api_tickets_collection, methods=["GET", "POST"])
@@ -434,9 +511,11 @@ def _vcs_security_and_script_injector(response):
             html = response.get_data(as_text=True)
             inject_tags = []
             if "mobile_ticket_portal.js" not in html:
-                inject_tags.append('<script src="/static/js/mobile_ticket_portal.js?v=max3" defer></script>')
+                inject_tags.append('<script src="/static/js/mobile_ticket_portal.js?v=max4" defer></script>')
             if "tickets_admin.js" not in html:
-                inject_tags.append('<script src="/static/js/tickets_admin.js?v=max3" defer></script>')
+                inject_tags.append('<script src="/static/js/tickets_admin.js?v=max4" defer></script>')
+            if "modular_command_center.js" not in html:
+                inject_tags.append('<script src="/static/js/modular_command_center.js?v=max4" defer></script>')
             if inject_tags:
                 block = "\n" + "\n".join(inject_tags) + "\n"
                 if "</body>" in html:
