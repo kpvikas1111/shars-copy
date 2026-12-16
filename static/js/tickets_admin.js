@@ -9,6 +9,7 @@
   let filterStatus = "ALL";
   let searchQuery = "";
   let showAddForm = false;
+  let draftAdminReplies = {};
   let currentRev = 0;
   let lastHash = "";
   let isSyncing = false;
@@ -57,10 +58,13 @@
       if (Array.isArray(data.tickets)) {
         const hash = JSON.stringify(data.tickets);
         const activeEl = document.activeElement;
-        const isTyping = activeEl && activeEl.closest("#vcs-admin-ticket-desk") &&
-          (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA" || activeEl.tagName === "SELECT");
+        const isEditingMeta = activeEl && activeEl.closest("#vcs-admin-ticket-desk") &&
+          (activeEl.classList.contains("vcs-adm-date") ||
+           activeEl.classList.contains("vcs-adm-slot") ||
+           activeEl.classList.contains("vcs-adm-status") ||
+           activeEl.id === "vcs-adm-search-inp");
 
-        if ((hash !== lastHash && !isTyping) || forceRender) {
+        if ((hash !== lastHash && !isEditingMeta) || forceRender) {
           lastHash = hash;
           allTickets = data.tickets;
           renderDesk();
@@ -134,8 +138,8 @@
       .vcs-adm-search:focus { border-color: #d4af37; }
       .vcs-adm-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
-        gap: 12px;
+        grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+        gap: 14px;
       }
       .vcs-adm-card {
         background: #1e293b;
@@ -144,7 +148,11 @@
         padding: 14px;
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 9px;
+      }
+      .vcs-adm-card.needs-reply {
+        border-color: #f59e0b;
+        box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.35);
       }
       .vcs-adm-inp, .vcs-adm-sel {
         background: #0f172a;
@@ -165,6 +173,17 @@
         font-size: 12.5px;
         font-weight: 800;
         cursor: pointer;
+      }
+      .vcs-adm-chat-send {
+        background: #10b981;
+        color: #064e3b;
+        border: none;
+        border-radius: 8px;
+        padding: 7px 13px;
+        font-size: 12.5px;
+        font-weight: 800;
+        cursor: pointer;
+        white-space: nowrap;
       }
       .vcs-adm-del {
         background: rgba(239, 68, 68, 0.14);
@@ -196,10 +215,98 @@
     return desk;
   }
 
+  function renderAdminThreadHtml(t) {
+    const msgs = Array.isArray(t.messages) ? t.messages : [];
+    if (msgs.length === 0) {
+      return `<div style="font-size:11.5px;color:#64748b;font-style:italic;padding:6px;">No messages yet. Send a live message to the student below.</div>`;
+    }
+    return msgs.map((m) => {
+      const isAdmin = m.sender_role === "admin";
+      if (isAdmin) {
+        return `
+          <div style="display:flex;flex-direction:column;align-items:flex-end;margin-bottom:6px;">
+            <div style="max-width:86%;background:rgba(16,185,129,0.18);border:1px solid rgba(16,185,129,0.45);color:#ecfdf5;border-radius:10px 10px 2px 10px;padding:6px 10px;font-size:12px;line-height:1.4;">
+              <div>${esc(m.message)}</div>
+              <div style="font-size:10px;color:#6ee7b7;margin-top:2px;text-align:right;">Counsellor • ${esc(m.created_at || "")}</div>
+            </div>
+          </div>
+        `;
+      }
+      return `
+        <div style="display:flex;flex-direction:column;align-items:flex-start;margin-bottom:6px;">
+          <div style="max-width:86%;background:#1e293b;border:1px solid #475569;color:#f8fafc;border-radius:10px 10px 10px 2px;padding:6px 10px;font-size:12px;line-height:1.4;">
+            <div style="font-size:10px;font-weight:800;color:#fde68a;margin-bottom:2px;">${esc(m.sender_name || t.name || "Student")}</div>
+            <div>${esc(m.message)}</div>
+            <div style="font-size:10px;color:#94a3b8;margin-top:2px;text-align:right;">${esc(m.created_at || "")}</div>
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  async function sendAdminLiveReply(tid, inpEl, btnEl) {
+    const text = (inpEl ? inpEl.value : draftAdminReplies[tid] || "").trim();
+    if (!text) return;
+
+    if (inpEl) inpEl.disabled = true;
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = "Sending...";
+    }
+
+    try {
+      const res = await fetch("/api/tickets/reply", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": getAdminCsrf()
+        },
+        body: JSON.stringify({ id: tid, message: text })
+      });
+      if (res.ok) {
+        delete draftAdminReplies[tid];
+        if (inpEl) inpEl.value = "";
+        broadcastSync();
+        await loadAllTickets(true);
+      } else {
+        if (inpEl) inpEl.disabled = false;
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = "Send Reply";
+        }
+      }
+    } catch (_) {
+      if (inpEl) inpEl.disabled = false;
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = "Send Reply";
+      }
+    }
+  }
+
   function renderDesk() {
     const desk = mountContainer();
+
+    // Preserve active admin live reply input focus & cursor across sync ticks
+    const activeEl = document.activeElement;
+    let focusedReplyTid = null;
+    let selStart = null;
+    let selEnd = null;
+    if (activeEl && activeEl.classList && activeEl.classList.contains("vcs-adm-live-reply-inp")) {
+      focusedReplyTid = activeEl.getAttribute("data-ticket-id");
+      draftAdminReplies[focusedReplyTid] = activeEl.value;
+      selStart = activeEl.selectionStart;
+      selEnd = activeEl.selectionEnd;
+    }
+
+    const needsReplyCount = allTickets.filter(
+      (t) => t.last_sender === "client" && !["Completed", "Cancelled"].includes(t.status)
+    ).length;
+
     const counts = {
       ALL: allTickets.length,
+      NEEDS_REPLY: needsReplyCount,
       Pending: allTickets.filter((t) => t.status === "Pending").length,
       Confirmed: allTickets.filter((t) => t.status === "Confirmed").length,
       Rescheduled: allTickets.filter((t) => t.status === "Rescheduled").length,
@@ -209,7 +316,11 @@
 
     const q = searchQuery.toLowerCase();
     const filtered = allTickets.filter((t) => {
-      if (filterStatus !== "ALL" && t.status !== filterStatus) return false;
+      if (filterStatus === "NEEDS_REPLY") {
+        if (!(t.last_sender === "client" && !["Completed", "Cancelled"].includes(t.status))) return false;
+      } else if (filterStatus !== "ALL" && t.status !== filterStatus) {
+        return false;
+      }
       if (!q) return true;
       return (
         String(t.mobile || "").toLowerCase().includes(q) ||
@@ -220,12 +331,15 @@
       );
     });
 
-    const statuses = ["ALL", "Pending", "Confirmed", "Rescheduled", "Completed", "Cancelled"];
-    const pillsHtml = statuses.map((st) => `
-      <button type="button" class="vcs-adm-pill ${filterStatus === st ? "active" : ""}" data-filter-st="${st}">
-        ${st === "ALL" ? "All" : st} (${counts[st] || 0})
-      </button>
-    `).join("");
+    const statuses = ["ALL", "NEEDS_REPLY", "Pending", "Confirmed", "Rescheduled", "Completed", "Cancelled"];
+    const pillsHtml = statuses.map((st) => {
+      const label = st === "ALL" ? "All" : (st === "NEEDS_REPLY" ? "Needs Reply" : st);
+      return `
+        <button type="button" class="vcs-adm-pill ${filterStatus === st ? "active" : ""}" data-filter-st="${st}">
+          ${label} (${counts[st] || 0})
+        </button>
+      `;
+    }).join("");
 
     const addFormHtml = showAddForm ? `
       <div style="background:#1e293b;border:1px solid #d4af37;border-radius:12px;padding:14px;margin-bottom:14px;">
@@ -252,67 +366,86 @@
 
     const cardsHtml = filtered.length === 0
       ? `<div style="grid-column:1/-1;text-align:center;padding:24px;color:#94a3b8;background:#1e293b;border-radius:12px;">No tickets match the current filter.</div>`
-      : filtered.map((t) => `
-        <div class="vcs-adm-card" data-ticket-id="${esc(t.id)}">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-            <div>
-              <span style="font-weight:800;color:#fde68a;font-size:14px;">${esc(t.ticket_code)}</span>
-              <span style="font-size:13px;font-weight:700;margin-left:6px;">${esc(t.name)}</span>
-              ${t.verified ? `<span style="font-size:10px;color:#6ee7b7;margin-left:4px;" title="SHA-256 Verified">🔒</span>` : ""}
-            </div>
-            <a href="tel:+91${esc(t.mobile)}" style="font-size:12.5px;font-weight:800;color:#6ee7b7;text-decoration:none;background:rgba(16,185,129,0.12);padding:3px 9px;border-radius:999px;">
-              📱 +91 ${esc(t.mobile)}
-            </a>
-          </div>
+      : filtered.map((t) => {
+          const isClientWaiting = t.last_sender === "client" && !["Completed", "Cancelled"].includes(t.status);
+          const draftMsg = draftAdminReplies[String(t.id)] || "";
+          return `
+            <div class="vcs-adm-card ${isClientWaiting ? "needs-reply" : ""}" data-ticket-id="${esc(t.id)}">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span style="font-weight:800;color:#fde68a;font-size:14px;">${esc(t.ticket_code)}</span>
+                  <span style="font-size:13px;font-weight:700;">${esc(t.name)}</span>
+                  ${t.verified ? `<span style="font-size:10px;color:#6ee7b7;" title="SHA-256 Verified">🔒</span>` : ""}
+                  ${isClientWaiting ? `<span style="font-size:10px;font-weight:800;color:#fef3c7;background:rgba(245,158,11,0.22);border:1px solid #f59e0b;padding:2px 7px;border-radius:999px;">● Client Replied</span>` : ""}
+                </div>
+                <a href="tel:+91${esc(t.mobile)}" style="font-size:12px;font-weight:800;color:#6ee7b7;text-decoration:none;background:rgba(16,185,129,0.12);padding:3px 9px;border-radius:999px;">
+                  📱 +91 ${esc(t.mobile)}
+                </a>
+              </div>
 
-          <div style="font-size:12px;color:#cbd5e1;">
-            <strong>Branch:</strong> ${esc(t.branch)} &nbsp;|&nbsp;
-            <strong>College:</strong> ${esc(t.college || "Any")} (${esc(t.course || "General")})
-          </div>
-          ${t.notes ? `<div style="font-size:12px;color:#e2e8f0;background:#0f172a;padding:7px 9px;border-radius:8px;"><strong>Student Note:</strong> ${esc(t.notes)}</div>` : ""}
+              <div style="font-size:12px;color:#cbd5e1;">
+                <strong>Branch:</strong> ${esc(t.branch)} &nbsp;|&nbsp;
+                <strong>College:</strong> ${esc(t.college || "Any")} (${esc(t.course || "General")})
+              </div>
 
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
-            <div>
-              <label style="font-size:10.5px;color:#94a3b8;display:block;margin-bottom:2px;">STATUS</label>
-              <select class="vcs-adm-sel vcs-adm-status">
-                ${["Pending", "Confirmed", "Rescheduled", "Completed", "Cancelled"].map((s) =>
-                  `<option value="${s}" ${t.status === s ? "selected" : ""}>${s}</option>`
-                ).join("")}
-              </select>
-            </div>
-            <div>
-              <label style="font-size:10.5px;color:#94a3b8;display:block;margin-bottom:2px;">DATE</label>
-              <input class="vcs-adm-inp vcs-adm-date" type="date" value="${esc(t.visit_date || "")}" />
-            </div>
-            <div>
-              <label style="font-size:10.5px;color:#94a3b8;display:block;margin-bottom:2px;">TIME SLOT</label>
-              <input class="vcs-adm-inp vcs-adm-slot" type="text" value="${esc(t.visit_slot || "")}" placeholder="e.g. 11:00 AM" />
-            </div>
-          </div>
+              <div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:8px 10px;">
+                <div style="font-size:10.5px;font-weight:700;color:#94a3b8;margin-bottom:6px;display:flex;justify-content:space-between;">
+                  <span>LIVE TWO-WAY CONVERSATION</span>
+                  <span style="color:#6ee7b7;">● Synced to User</span>
+                </div>
+                <div class="vcs-adm-thread-scroll" style="max-height:190px;overflow-y:auto;padding-right:2px;margin-bottom:8px;">
+                  ${renderAdminThreadHtml(t)}
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <input
+                    type="text"
+                    class="vcs-adm-inp vcs-adm-live-reply-inp"
+                    data-ticket-id="${esc(t.id)}"
+                    value="${esc(draftMsg)}"
+                    placeholder="Reply live to student (press Enter to send)..."
+                  />
+                  <button type="button" class="vcs-adm-chat-send" data-ticket-id="${esc(t.id)}">Send Reply</button>
+                </div>
+              </div>
 
-          <div>
-            <label style="font-size:10.5px;color:#94a3b8;display:block;margin-bottom:2px;">COUNSELLOR REPLY (SYNCED TO USER DASHBOARD)</label>
-            <input class="vcs-adm-inp vcs-adm-reply" type="text" value="${esc(t.admin_reply || "")}" placeholder="Type confirmation or message shown on user's mobile dashboard..." />
-          </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+                <div>
+                  <label style="font-size:10.5px;color:#94a3b8;display:block;margin-bottom:2px;">STATUS</label>
+                  <select class="vcs-adm-sel vcs-adm-status">
+                    ${["Pending", "Confirmed", "Rescheduled", "Completed", "Cancelled"].map((s) =>
+                      `<option value="${s}" ${t.status === s ? "selected" : ""}>${s}</option>`
+                    ).join("")}
+                  </select>
+                </div>
+                <div>
+                  <label style="font-size:10.5px;color:#94a3b8;display:block;margin-bottom:2px;">DATE</label>
+                  <input class="vcs-adm-inp vcs-adm-date" type="date" value="${esc(t.visit_date || "")}" />
+                </div>
+                <div>
+                  <label style="font-size:10.5px;color:#94a3b8;display:block;margin-bottom:2px;">TIME SLOT</label>
+                  <input class="vcs-adm-inp vcs-adm-slot" type="text" value="${esc(t.visit_slot || "")}" placeholder="e.g. 11:00 AM" />
+                </div>
+              </div>
 
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px;">
-            <span style="font-size:11px;color:#64748b;">${esc(t.created_at)}</span>
-            <div style="display:flex;gap:6px;">
-              <button type="button" class="vcs-adm-del">Delete</button>
-              <button type="button" class="vcs-adm-save">Save &amp; Sync</button>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px;">
+                <span style="font-size:11px;color:#64748b;">${esc(t.updated_at || t.created_at)}</span>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" class="vcs-adm-del">Delete</button>
+                  <button type="button" class="vcs-adm-save">Update Slot / Status</button>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-      `).join("");
+          `;
+        }).join("");
 
     desk.innerHTML = `
       <div class="vcs-adm-top">
         <div>
           <div style="font-size:16px;font-weight:800;color:#fde68a;display:flex;align-items:center;gap:8px;">
-            <span>🔒 E2E Protected Ticketing &amp; Office-Visit Queue</span>
+            <span>🔒 E2E Two-Way Live Ticketing &amp; Office-Visit Queue</span>
           </div>
           <div style="font-size:12px;color:#94a3b8;margin-top:2px;">
-            All old and current tickets synced live with the User Dashboard mobile lookup card.
+            Real-time bidirectional chat &amp; status sync between Student Dashboard and Admin Desk.
           </div>
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -326,6 +459,10 @@
       <div class="vcs-adm-kpis" style="margin-bottom:14px;">${pillsHtml}</div>
       <div class="vcs-adm-grid">${cardsHtml}</div>
     `;
+
+    desk.querySelectorAll(".vcs-adm-thread-scroll").forEach((box) => {
+      box.scrollTop = box.scrollHeight;
+    });
 
     const sInp = document.getElementById("vcs-adm-search-inp");
     if (sInp) {
@@ -386,6 +523,30 @@
       });
     });
 
+    // Bind live admin chat inputs & send buttons
+    desk.querySelectorAll(".vcs-adm-live-reply-inp").forEach((inp) => {
+      const tid = inp.getAttribute("data-ticket-id");
+      inp.addEventListener("input", () => {
+        draftAdminReplies[tid] = inp.value;
+      });
+      inp.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.stopPropagation();
+          const btn = desk.querySelector(`.vcs-adm-chat-send[data-ticket-id="${tid}"]`);
+          sendAdminLiveReply(tid, inp, btn);
+        }
+      });
+    });
+
+    desk.querySelectorAll(".vcs-adm-chat-send").forEach((btn) => {
+      const tid = btn.getAttribute("data-ticket-id");
+      btn.addEventListener("click", () => {
+        const inp = desk.querySelector(`.vcs-adm-live-reply-inp[data-ticket-id="${tid}"]`);
+        sendAdminLiveReply(tid, inp, btn);
+      });
+    });
+
     desk.querySelectorAll(".vcs-adm-card").forEach((card) => {
       const tid = card.getAttribute("data-ticket-id");
       const saveBtn = card.querySelector(".vcs-adm-save");
@@ -394,13 +555,16 @@
       saveBtn.addEventListener("click", async () => {
         saveBtn.disabled = true;
         saveBtn.textContent = "Syncing...";
+        const pendingReply = (draftAdminReplies[tid] || "").trim();
         const payload = {
           id: tid,
           status: card.querySelector(".vcs-adm-status").value,
           visit_date: card.querySelector(".vcs-adm-date").value,
-          visit_slot: card.querySelector(".vcs-adm-slot").value.trim(),
-          admin_reply: card.querySelector(".vcs-adm-reply").value.trim()
+          visit_slot: card.querySelector(".vcs-adm-slot").value.trim()
         };
+        if (pendingReply) {
+          payload.admin_reply = pendingReply;
+        }
         await fetch("/api/tickets/update", {
           method: "POST",
           credentials: "same-origin",
@@ -410,6 +574,7 @@
           },
           body: JSON.stringify(payload)
         });
+        delete draftAdminReplies[tid];
         broadcastSync();
         await loadAllTickets(true);
       });
@@ -425,10 +590,21 @@
           },
           body: JSON.stringify({ id: tid })
         });
+        delete draftAdminReplies[tid];
         broadcastSync();
         await loadAllTickets(true);
       });
     });
+
+    if (focusedReplyTid) {
+      const restored = desk.querySelector(`.vcs-adm-live-reply-inp[data-ticket-id="${focusedReplyTid}"]`);
+      if (restored) {
+        restored.focus();
+        if (typeof selStart === "number" && typeof selEnd === "number") {
+          restored.setSelectionRange(selStart, selEnd);
+        }
+      }
+    }
   }
 
   if (bc) {
@@ -448,6 +624,6 @@
     loadAllTickets(true);
     setInterval(() => {
       if (!document.hidden) loadAllTickets(false);
-    }, 2500);
+    }, 1500);
   });
 })();

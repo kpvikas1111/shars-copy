@@ -101,7 +101,7 @@ def verify_token(token_str, expected_role=None):
         return None
 
 
-def compute_ticket_integrity(ticket_row):
+def compute_ticket_integrity(ticket_row, msg_count=0):
     canonical = "|".join([
         str(ticket_row.get("ticket_code", "")),
         str(ticket_row.get("mobile", "")),
@@ -111,11 +111,12 @@ def compute_ticket_integrity(ticket_row):
         str(ticket_row.get("visit_slot", "")),
         str(ticket_row.get("status", "")),
         str(ticket_row.get("admin_reply", "")),
+        str(int(msg_count or 0)),
     ]).encode("utf-8")
     return hmac.new(get_signing_secret(), canonical, hashlib.sha256).hexdigest()[:24]
 
 
-def check_rate_limit(bucket_key, max_hits=25, window_seconds=60):
+def check_rate_limit(bucket_key, max_hits=30, window_seconds=60):
     now = time.time()
     with _LOCK:
         hits = [t for t in _RATE_BUCKETS.get(bucket_key, []) if (now - t) < window_seconds]
@@ -141,7 +142,7 @@ def is_valid_mobile(mobile):
     return bool(re.match(r"^[6-9]\d{9}$", m))
 
 
-def sanitize_text(value, max_len=240):
+def sanitize_text(value, max_len=600):
     if value is None:
         return ""
     s = str(value)
@@ -210,6 +211,7 @@ def init_tickets_db():
                     notes TEXT DEFAULT '',
                     admin_reply TEXT DEFAULT '',
                     status TEXT DEFAULT 'Pending',
+                    last_sender TEXT DEFAULT 'client',
                     integrity_hash TEXT DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -218,12 +220,47 @@ def init_tickets_db():
             cols = [c[1] for c in conn.execute("PRAGMA table_info(vcs_tickets)").fetchall()]
             if "integrity_hash" not in cols:
                 conn.execute("ALTER TABLE vcs_tickets ADD COLUMN integrity_hash TEXT DEFAULT ''")
+            if "last_sender" not in cols:
+                conn.execute("ALTER TABLE vcs_tickets ADD COLUMN last_sender TEXT DEFAULT 'client'")
 
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS vcs_ticket_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ticket_code TEXT NOT NULL,
+                    sender_role TEXT NOT NULL,
+                    sender_name TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+            """)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_vcs_tickets_mobile ON vcs_tickets(mobile)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_vcs_msg_code ON vcs_ticket_messages(ticket_code)")
+
+            _backfill_legacy_threads(conn)
             conn.commit()
             _harvest_all_sources(conn)
         finally:
             conn.close()
+
+
+def _backfill_legacy_threads(conn):
+    """Ensure every existing ticket has its initial notes/admin_reply represented in vcs_ticket_messages."""
+    tickets = conn.execute("SELECT * FROM vcs_tickets").fetchall()
+    for t in tickets:
+        code = t["ticket_code"]
+        cnt = conn.execute("SELECT COUNT(*) AS c FROM vcs_ticket_messages WHERE ticket_code = ?", (code,)).fetchone()["c"]
+        if cnt == 0:
+            if (t["notes"] or "").strip():
+                conn.execute(
+                    "INSERT INTO vcs_ticket_messages (ticket_code, sender_role, sender_name, message, created_at) VALUES (?, 'client', ?, ?, ?)",
+                    (code, t["name"] or "Student", t["notes"].strip(), t["created_at"])
+                )
+            if (t["admin_reply"] or "").strip():
+                conn.execute(
+                    "INSERT INTO vcs_ticket_messages (ticket_code, sender_role, sender_name, message, created_at) VALUES (?, 'admin', 'Counsellor Desk', ?, ?)",
+                    (code, t["admin_reply"].strip(), t["updated_at"] or t["created_at"])
+                )
+                conn.execute("UPDATE vcs_tickets SET last_sender = 'admin' WHERE ticket_code = ?", (code,))
 
 
 def _extract_ticket_dicts_recursive(node, found):
@@ -292,6 +329,8 @@ def _upsert_external_record(conn, d, fallback_idx):
 
     existing = conn.execute("SELECT * FROM vcs_tickets WHERE ticket_code = ?", (raw_code,)).fetchone()
     if existing is None:
+        last_sender = "admin" if admin_reply else "client"
+        msg_cnt = (1 if notes else 0) + (1 if admin_reply else 0)
         ihash = compute_ticket_integrity({
             "ticket_code": raw_code,
             "mobile": mob,
@@ -301,32 +340,27 @@ def _upsert_external_record(conn, d, fallback_idx):
             "visit_slot": visit_slot,
             "status": status,
             "admin_reply": admin_reply,
-        })
+        }, msg_count=msg_cnt)
         conn.execute("""
             INSERT INTO vcs_tickets
-            (ticket_code, mobile, name, college, course, branch, visit_date, visit_slot, notes, admin_reply, status, integrity_hash, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (raw_code, mob, name, college, course, branch, visit_date, visit_slot, notes, admin_reply, status, ihash, created_at, updated_at))
-        return True
-
-    # If external source updated status or reply, sync into SQLite
-    ex = dict(existing)
-    if (admin_reply and not ex.get("admin_reply")) or (status != "Pending" and ex.get("status") == "Pending"):
-        new_reply = admin_reply or ex.get("admin_reply", "")
-        new_status = status if status != "Pending" else ex.get("status", "Pending")
-        ex["admin_reply"] = new_reply
-        ex["status"] = new_status
-        ihash = compute_ticket_integrity(ex)
-        conn.execute(
-            "UPDATE vcs_tickets SET status = ?, admin_reply = ?, integrity_hash = ?, updated_at = ? WHERE ticket_code = ?",
-            (new_status, new_reply, ihash, _now_iso(), raw_code)
-        )
+            (ticket_code, mobile, name, college, course, branch, visit_date, visit_slot, notes, admin_reply, status, last_sender, integrity_hash, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (raw_code, mob, name, college, course, branch, visit_date, visit_slot, notes, admin_reply, status, last_sender, ihash, created_at, updated_at))
+        if notes:
+            conn.execute(
+                "INSERT INTO vcs_ticket_messages (ticket_code, sender_role, sender_name, message, created_at) VALUES (?, 'client', ?, ?, ?)",
+                (raw_code, name, notes, created_at)
+            )
+        if admin_reply:
+            conn.execute(
+                "INSERT INTO vcs_ticket_messages (ticket_code, sender_role, sender_name, message, created_at) VALUES (?, 'admin', 'Counsellor Desk', ?, ?)",
+                (raw_code, admin_reply, updated_at)
+            )
         return True
     return False
 
 
 def _harvest_all_sources(conn):
-    """Ingest all old & current tickets from legacy SQLite tables and JSON state files."""
     global _LAST_SCAN_SIG
     _, state_path, _ = _get_writable_paths()
     json_files = [p for p in (state_path, REPO_STATE_PATH, ROOT_STATE_PATH, VAULT_SEED_PATH) if os.path.isfile(p)]
@@ -340,10 +374,8 @@ def _harvest_all_sources(conn):
         return
 
     changed = False
-
-    # 1. Harvest from any other SQLite tables in the same DB (e.g. one_to_one_tickets, bookings, etc.)
     for tbl in tables:
-        if tbl in ("vcs_tickets", "vcs_sync_meta", "sqlite_sequence"):
+        if tbl in ("vcs_tickets", "vcs_ticket_messages", "vcs_sync_meta", "sqlite_sequence"):
             continue
         try:
             cols = [c[1] for c in conn.execute(f"PRAGMA table_info({tbl})").fetchall()]
@@ -355,7 +387,6 @@ def _harvest_all_sources(conn):
         except Exception:
             pass
 
-    # 2. Recursively harvest from all JSON state/seed files
     for jf in json_files:
         try:
             with open(jf, "r", encoding="utf-8") as f:
@@ -402,9 +433,14 @@ def _mirror_to_json(all_tickets):
     _LAST_SCAN_SIG = ""
 
 
-def _attach_verification(row_dict):
+def _attach_thread_and_verification(conn, row_dict):
     d = dict(row_dict)
-    expected = compute_ticket_integrity(d)
+    msgs = conn.execute(
+        "SELECT id, sender_role, sender_name, message, created_at FROM vcs_ticket_messages WHERE ticket_code = ? ORDER BY id ASC",
+        (d["ticket_code"],)
+    ).fetchall()
+    d["messages"] = [dict(m) for m in msgs]
+    expected = compute_ticket_integrity(d, msg_count=len(d["messages"]))
     stored = d.get("integrity_hash") or ""
     d["verified"] = bool(stored and hmac.compare_digest(stored, expected))
     st = str(d.get("status") or "Pending")
@@ -430,7 +466,7 @@ def list_tickets(mobile=None):
                 ).fetchall()
             rev_row = conn.execute("SELECT v FROM vcs_sync_meta WHERE k = 'rev'").fetchone()
             rev = int(rev_row["v"]) if rev_row else 1
-            return [_attach_verification(r) for r in rows], rev
+            return [_attach_thread_and_verification(conn, r) for r in rows], rev
         finally:
             conn.close()
 
@@ -463,6 +499,7 @@ def create_ticket(payload):
             next_num = int(cur.fetchone()["max_id"]) + 1
             ticket_code = f"TKT-2026-{next_num}"
 
+            msg_count = 1 if notes else 0
             row_payload = {
                 "ticket_code": ticket_code,
                 "mobile": mobile,
@@ -473,21 +510,91 @@ def create_ticket(payload):
                 "status": "Pending",
                 "admin_reply": "",
             }
-            ihash = compute_ticket_integrity(row_payload)
+            ihash = compute_ticket_integrity(row_payload, msg_count=msg_count)
 
             conn.execute("""
                 INSERT INTO vcs_tickets
-                (ticket_code, mobile, name, college, course, branch, visit_date, visit_slot, notes, admin_reply, status, integrity_hash, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'Pending', ?, ?, ?)
+                (ticket_code, mobile, name, college, course, branch, visit_date, visit_slot, notes, admin_reply, status, last_sender, integrity_hash, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'Pending', 'client', ?, ?, ?)
             """, (ticket_code, mobile, name, college, course, branch, visit_date, visit_slot, notes, ihash, now, now))
+
+            if notes:
+                conn.execute(
+                    "INSERT INTO vcs_ticket_messages (ticket_code, sender_role, sender_name, message, created_at) VALUES (?, 'client', ?, ?, ?)",
+                    (ticket_code, name, notes, now)
+                )
+
             _bump_rev(conn)
             conn.commit()
 
-            created = _attach_verification(conn.execute("SELECT * FROM vcs_tickets WHERE ticket_code = ?", (ticket_code,)).fetchone())
-            all_rows = [_attach_verification(r) for r in conn.execute("SELECT * FROM vcs_tickets ORDER BY id DESC").fetchall()]
+            created = _attach_thread_and_verification(conn, conn.execute("SELECT * FROM vcs_tickets WHERE ticket_code = ?", (ticket_code,)).fetchone())
+            all_rows = [_attach_thread_and_verification(conn, r) for r in conn.execute("SELECT * FROM vcs_tickets ORDER BY id DESC").fetchall()]
             _mirror_to_json(all_rows)
             rev = int(conn.execute("SELECT v FROM vcs_sync_meta WHERE k = 'rev'").fetchone()["v"])
             return created, rev
+        finally:
+            conn.close()
+
+
+def append_ticket_reply(ticket_id, message_text, sender_role, owner_mobile=None):
+    """Append a live reply from either 'client' (verified owner mobile) or 'admin'."""
+    init_tickets_db()
+    clean_msg = sanitize_text(message_text, 600)
+    if not clean_msg:
+        raise ValueError("Please enter a message before sending.")
+
+    with _LOCK:
+        conn = _connect()
+        try:
+            id_str = sanitize_text(ticket_id, 40)
+            where_col = "id = ?" if id_str.isdigit() else "ticket_code = ?"
+            where_val = int(id_str) if id_str.isdigit() else id_str
+
+            row = conn.execute(f"SELECT * FROM vcs_tickets WHERE {where_col}", (where_val,)).fetchone()
+            if not row:
+                raise LookupError("Ticket not found.")
+
+            if sender_role == "client":
+                norm_mob = normalize_mobile(owner_mobile)
+                if not is_valid_mobile(norm_mob) or normalize_mobile(row["mobile"]) != norm_mob:
+                    raise PermissionError("You can only reply to tickets belonging to your verified mobile number.")
+                if row["status"] == "Cancelled":
+                    raise ValueError("Cannot reply to a cancelled ticket. Please open a new ticket.")
+                sender_name = row["name"] or "Student"
+            else:
+                sender_role = "admin"
+                sender_name = "Counsellor Desk"
+
+            now = _now_iso()
+            code = row["ticket_code"]
+
+            conn.execute(
+                "INSERT INTO vcs_ticket_messages (ticket_code, sender_role, sender_name, message, created_at) VALUES (?, ?, ?, ?, ?)",
+                (code, sender_role, sender_name, clean_msg, now)
+            )
+
+            msg_cnt = conn.execute("SELECT COUNT(*) AS c FROM vcs_ticket_messages WHERE ticket_code = ?", (code,)).fetchone()["c"]
+            merged = dict(row)
+            merged["last_sender"] = sender_role
+            if sender_role == "admin":
+                merged["admin_reply"] = clean_msg
+            elif merged["status"] == "Completed":
+                merged["status"] = "Pending"
+
+            ihash = compute_ticket_integrity(merged, msg_count=msg_cnt)
+            conn.execute(
+                f"UPDATE vcs_tickets SET admin_reply = ?, status = ?, last_sender = ?, integrity_hash = ?, updated_at = ? WHERE {where_col}",
+                (merged["admin_reply"], merged["status"], sender_role, ihash, now, where_val)
+            )
+
+            _bump_rev(conn)
+            conn.commit()
+
+            updated = _attach_thread_and_verification(conn, conn.execute(f"SELECT * FROM vcs_tickets WHERE {where_col}", (where_val,)).fetchone())
+            all_rows = [_attach_thread_and_verification(conn, r) for r in conn.execute("SELECT * FROM vcs_tickets ORDER BY id DESC").fetchall()]
+            _mirror_to_json(all_rows)
+            rev = int(conn.execute("SELECT v FROM vcs_sync_meta WHERE k = 'rev'").fetchone()["v"])
+            return updated, rev
         finally:
             conn.close()
 
@@ -513,19 +620,27 @@ def cancel_user_ticket(ticket_id, owner_mobile):
             if row["status"] in ("Completed", "Cancelled"):
                 raise ValueError(f"Ticket is already {row['status']}.")
 
+            now = _now_iso()
+            code = row["ticket_code"]
+            conn.execute(
+                "INSERT INTO vcs_ticket_messages (ticket_code, sender_role, sender_name, message, created_at) VALUES (?, 'client', ?, 'Ticket cancelled by student.', ?)",
+                (code, row["name"] or "Student", now)
+            )
+            msg_cnt = conn.execute("SELECT COUNT(*) AS c FROM vcs_ticket_messages WHERE ticket_code = ?", (code,)).fetchone()["c"]
+
             updated_dict = dict(row)
             updated_dict["status"] = "Cancelled"
-            ihash = compute_ticket_integrity(updated_dict)
+            ihash = compute_ticket_integrity(updated_dict, msg_count=msg_cnt)
 
             conn.execute(
-                f"UPDATE vcs_tickets SET status = 'Cancelled', integrity_hash = ?, updated_at = ? WHERE {where_col}",
-                (ihash, _now_iso(), where_val)
+                f"UPDATE vcs_tickets SET status = 'Cancelled', last_sender = 'client', integrity_hash = ?, updated_at = ? WHERE {where_col}",
+                (ihash, now, where_val)
             )
             _bump_rev(conn)
             conn.commit()
 
-            final_row = _attach_verification(conn.execute(f"SELECT * FROM vcs_tickets WHERE {where_col}", (where_val,)).fetchone())
-            all_rows = [_attach_verification(r) for r in conn.execute("SELECT * FROM vcs_tickets ORDER BY id DESC").fetchall()]
+            final_row = _attach_thread_and_verification(conn, conn.execute(f"SELECT * FROM vcs_tickets WHERE {where_col}", (where_val,)).fetchone())
+            all_rows = [_attach_thread_and_verification(conn, r) for r in conn.execute("SELECT * FROM vcs_tickets ORDER BY id DESC").fetchall()]
             _mirror_to_json(all_rows)
             rev = int(conn.execute("SELECT v FROM vcs_sync_meta WHERE k = 'rev'").fetchone()["v"])
             return final_row, rev
@@ -558,6 +673,8 @@ def update_ticket_admin(ticket_id, payload):
             if not existing:
                 raise LookupError(f"Ticket '{ticket_id}' not found.")
 
+            now = _now_iso()
+            code = existing["ticket_code"]
             merged = dict(existing)
             updates = []
             values = []
@@ -574,19 +691,30 @@ def update_ticket_admin(ticket_id, payload):
             if not updates:
                 raise ValueError("No valid fields provided for update.")
 
-            ihash = compute_ticket_integrity(merged)
+            new_reply = sanitize_text(payload.get("admin_reply") or "", 600)
+            if new_reply and new_reply != (existing["admin_reply"] or "").strip():
+                conn.execute(
+                    "INSERT INTO vcs_ticket_messages (ticket_code, sender_role, sender_name, message, created_at) VALUES (?, 'admin', 'Counsellor Desk', ?, ?)",
+                    (code, new_reply, now)
+                )
+                merged["last_sender"] = "admin"
+                updates.append("last_sender = ?")
+                values.append("admin")
+
+            msg_cnt = conn.execute("SELECT COUNT(*) AS c FROM vcs_ticket_messages WHERE ticket_code = ?", (code,)).fetchone()["c"]
+            ihash = compute_ticket_integrity(merged, msg_count=msg_cnt)
             updates.append("integrity_hash = ?")
             values.append(ihash)
             updates.append("updated_at = ?")
-            values.append(_now_iso())
+            values.append(now)
             values.append(where_val)
 
             conn.execute(f"UPDATE vcs_tickets SET {', '.join(updates)} WHERE {where_col}", values)
             _bump_rev(conn)
             conn.commit()
 
-            updated = _attach_verification(conn.execute(f"SELECT * FROM vcs_tickets WHERE {where_col}", (where_val,)).fetchone())
-            all_rows = [_attach_verification(r) for r in conn.execute("SELECT * FROM vcs_tickets ORDER BY id DESC").fetchall()]
+            updated = _attach_thread_and_verification(conn, conn.execute(f"SELECT * FROM vcs_tickets WHERE {where_col}", (where_val,)).fetchone())
+            all_rows = [_attach_thread_and_verification(conn, r) for r in conn.execute("SELECT * FROM vcs_tickets ORDER BY id DESC").fetchall()]
             _mirror_to_json(all_rows)
             rev = int(conn.execute("SELECT v FROM vcs_sync_meta WHERE k = 'rev'").fetchone()["v"])
             return updated, rev
@@ -600,14 +728,16 @@ def delete_ticket_admin(ticket_id):
         conn = _connect()
         try:
             id_str = sanitize_text(ticket_id, 40)
-            if id_str.isdigit():
-                cur = conn.execute("DELETE FROM vcs_tickets WHERE id = ?", (int(id_str),))
-            else:
-                cur = conn.execute("DELETE FROM vcs_tickets WHERE ticket_code = ?", (id_str,))
+            where_col = "id = ?" if id_str.isdigit() else "ticket_code = ?"
+            where_val = int(id_str) if id_str.isdigit() else id_str
+            row = conn.execute(f"SELECT ticket_code FROM vcs_tickets WHERE {where_col}", (where_val,)).fetchone()
+            if row:
+                conn.execute("DELETE FROM vcs_ticket_messages WHERE ticket_code = ?", (row["ticket_code"],))
+            cur = conn.execute(f"DELETE FROM vcs_tickets WHERE {where_col}", (where_val,))
             if cur.rowcount > 0:
                 _bump_rev(conn)
             conn.commit()
-            all_rows = [_attach_verification(r) for r in conn.execute("SELECT * FROM vcs_tickets ORDER BY id DESC").fetchall()]
+            all_rows = [_attach_thread_and_verification(conn, r) for r in conn.execute("SELECT * FROM vcs_tickets ORDER BY id DESC").fetchall()]
             _mirror_to_json(all_rows)
             rev = int(conn.execute("SELECT v FROM vcs_sync_meta WHERE k = 'rev'").fetchone()["v"])
             return cur.rowcount > 0, rev

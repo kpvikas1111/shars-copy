@@ -112,12 +112,17 @@ def _sync_tickets_after_native_post(response):
 
 
 
+
+
+
+
 # --- VCS_E2E_TICKETS_START ---
 import hmac as _vcs_hmac
 import json as _vcs_json
 import os as _vcs_os
 from flask import jsonify as _vcs_jsonify, make_response as _vcs_make_resp, render_template as _vcs_render, request as _vcs_req
 from services.tickets_sync import (
+    append_ticket_reply as _vcs_append_ticket_reply,
     cancel_user_ticket as _vcs_cancel_user_ticket,
     check_rate_limit as _vcs_rate_limit,
     create_ticket as _vcs_create_ticket,
@@ -140,7 +145,7 @@ _ADMIN_COOKIE = "vcs_admin_session"
 _override_paths = {
     "/admin", "/admin/", "/vcs-admin",
     "/api/tickets", "/api/tickets/session", "/api/tickets/logout",
-    "/api/tickets/cancel", "/api/tickets/update", "/api/tickets/delete"
+    "/api/tickets/reply", "/api/tickets/cancel", "/api/tickets/update", "/api/tickets/delete"
 }
 for _rule in [r for r in list(app.url_map._rules) if r.rule in _override_paths or r.rule.startswith("/api/tickets/")]:
     app.url_map._rules.remove(_rule)
@@ -242,7 +247,7 @@ app.add_url_rule("/vcs-admin", endpoint="vcs_unified_admin_alias", view_func=_un
 
 
 def _api_tickets_session():
-    if not _vcs_rate_limit(f"sess:{_client_ip()}", max_hits=20, window_seconds=60):
+    if not _vcs_rate_limit(f"sess:{_client_ip()}", max_hits=30, window_seconds=60):
         return _vcs_jsonify({"ok": False, "error": "Too many verification attempts. Please wait a minute."}), 429
 
     payload = _vcs_req.get_json(silent=True) or {}
@@ -293,7 +298,7 @@ def _api_tickets_collection():
         tickets, rev = _vcs_list_tickets(mobile=req_mobile)
         return _vcs_jsonify({"ok": True, "tickets": tickets, "count": len(tickets), "rev": rev})
 
-    if not _vcs_rate_limit(f"create:{_client_ip()}", max_hits=8, window_seconds=300):
+    if not _vcs_rate_limit(f"create:{_client_ip()}", max_hits=12, window_seconds=300):
         return _vcs_jsonify({"ok": False, "error": "Rate limit reached. Please wait before submitting another ticket."}), 429
 
     payload = _vcs_req.get_json(silent=True) or {}
@@ -307,6 +312,37 @@ def _api_tickets_collection():
         return _vcs_jsonify({"ok": False, "error": str(ve)}), 400
     except Exception as ex:
         return _vcs_jsonify({"ok": False, "error": str(ex)}), 500
+
+
+def _api_tickets_reply():
+    if not _vcs_rate_limit(f"reply:{_client_ip()}", max_hits=40, window_seconds=60):
+        return _vcs_jsonify({"ok": False, "error": "Too many messages sent quickly. Please wait a moment."}), 429
+
+    payload = _vcs_req.get_json(silent=True) or {}
+    tid = payload.get("id") or payload.get("ticket_code")
+    msg = payload.get("message") or ""
+    if not tid:
+        return _vcs_jsonify({"ok": False, "error": "Missing ticket id."}), 400
+
+    admin_claims = _get_admin_claims()
+    user_claims = _get_user_claims()
+
+    try:
+        if admin_claims and _check_csrf(admin_claims):
+            updated, rev = _vcs_append_ticket_reply(tid, msg, sender_role="admin")
+            return _vcs_jsonify({"ok": True, "ticket": updated, "rev": rev})
+
+        if user_claims and _check_csrf(user_claims):
+            updated, rev = _vcs_append_ticket_reply(tid, msg, sender_role="client", owner_mobile=user_claims["mobile"])
+            return _vcs_jsonify({"ok": True, "ticket": updated, "rev": rev})
+
+        return _vcs_jsonify({"ok": False, "error": "Invalid or expired security token."}), 403
+    except PermissionError as pe:
+        return _vcs_jsonify({"ok": False, "error": str(pe)}), 403
+    except LookupError as le:
+        return _vcs_jsonify({"ok": False, "error": str(le)}), 404
+    except ValueError as ve:
+        return _vcs_jsonify({"ok": False, "error": str(ve)}), 400
 
 
 def _api_tickets_cancel_user():
@@ -364,6 +400,7 @@ def _api_tickets_delete_admin():
 app.add_url_rule("/api/tickets/session", endpoint="vcs_api_tickets_session", view_func=_api_tickets_session, methods=["POST"])
 app.add_url_rule("/api/tickets/logout", endpoint="vcs_api_tickets_logout", view_func=_api_tickets_logout, methods=["POST"])
 app.add_url_rule("/api/tickets", endpoint="vcs_api_tickets", view_func=_api_tickets_collection, methods=["GET", "POST"])
+app.add_url_rule("/api/tickets/reply", endpoint="vcs_api_tickets_reply", view_func=_api_tickets_reply, methods=["POST"])
 app.add_url_rule("/api/tickets/cancel", endpoint="vcs_api_tickets_cancel", view_func=_api_tickets_cancel_user, methods=["POST"])
 app.add_url_rule("/api/tickets/update", endpoint="vcs_api_tickets_update", view_func=_api_tickets_update_admin, methods=["POST", "PATCH"])
 app.add_url_rule("/api/tickets/delete", endpoint="vcs_api_tickets_delete", view_func=_api_tickets_delete_admin, methods=["POST", "DELETE"])
