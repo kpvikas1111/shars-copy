@@ -636,7 +636,6 @@
 <script>
 (function() {
   function triggerVcsAdmin() {
-    // 1. Fire Ctrl+Shift+A shortcut listener used by VCS
     var ev = new KeyboardEvent("keydown", {
       key: "A",
       code: "KeyA",
@@ -650,11 +649,9 @@
     window.dispatchEvent(ev);
     document.dispatchEvent(ev);
 
-    // 2. Call global admin opener if exposed
     if (typeof window.openAdminModal === "function") window.openAdminModal();
     if (typeof window.openAdminPanel === "function") window.openAdminPanel();
 
-    // 3. Force-reveal hidden admin modal/drawer if still closed
     var selectors = ["#adminModal", "#adminOverlay", "#adminPanel", "#adminDrawer", ".admin-modal", "[data-admin-modal]"];
     for (var i = 0; i < selectors.length; i++) {
       var el = document.querySelector(selectors[i]);
@@ -668,7 +665,7 @@
   }
   window.addEventListener("DOMContentLoaded", function() {
     setTimeout(triggerVcsAdmin, 250);
-    setTimeout(triggerVcsAdmin, 750);
+    setTimeout(triggerVcsAdmin, 800);
   });
 })();
 </script>
