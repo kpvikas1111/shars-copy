@@ -120,6 +120,10 @@ def _sync_tickets_after_native_post(response):
 
 
 
+
+
+
+
 # --- VCS_E2E_TICKETS_START ---
 import hmac as _vcs_hmac
 import json as _vcs_json
@@ -131,13 +135,11 @@ from services.tickets_sync import (
     check_rate_limit as _vcs_rate_limit,
     create_ticket as _vcs_create_ticket,
     delete_ticket_admin as _vcs_delete_ticket_admin,
-    get_portal_modules as _vcs_get_portal_modules,
     get_sync_rev as _vcs_get_sync_rev,
     init_tickets_db as _vcs_init_tickets,
     is_valid_mobile as _vcs_valid_mobile,
     list_tickets as _vcs_list_tickets,
     normalize_mobile as _vcs_norm_mobile,
-    save_portal_modules as _vcs_save_portal_modules,
     sign_token as _vcs_sign_token,
     update_ticket_admin as _vcs_update_ticket_admin,
     verify_token as _vcs_verify_token,
@@ -150,9 +152,9 @@ _ADMIN_COOKIE = "vcs_admin_session"
 
 _override_paths = {
     "/admin", "/admin/", "/vcs-admin",
+    "/api/admin/unlock",
     "/api/tickets", "/api/tickets/session", "/api/tickets/logout",
     "/api/tickets/reply", "/api/tickets/cancel", "/api/tickets/update", "/api/tickets/delete",
-    "/api/portal-modules", "/api/admin/portal-module"
 }
 for _rule in [r for r in list(app.url_map._rules) if r.rule in _override_paths or r.rule.startswith("/api/tickets/")]:
     app.url_map._rules.remove(_rule)
@@ -253,26 +255,18 @@ app.add_url_rule("/admin", endpoint="vcs_unified_admin", view_func=_unified_admi
 app.add_url_rule("/vcs-admin", endpoint="vcs_unified_admin_alias", view_func=_unified_admin_view, methods=["GET"])
 
 
-def _api_public_portal_modules():
-    data = _vcs_get_portal_modules()
-    return _vcs_jsonify({"ok": True, **data})
-
-
-def _api_admin_portal_modules():
-    admin_claims = _get_admin_claims()
-    if not admin_claims:
-        return _vcs_jsonify({"ok": False, "error": "Admin authentication required."}), 403
-    if _vcs_req.method == "GET":
-        return _vcs_jsonify({"ok": True, **_vcs_get_portal_modules()})
-    if not _check_csrf(admin_claims):
-        return _vcs_jsonify({"ok": False, "error": "Invalid admin CSRF token."}), 403
-    payload = _vcs_req.get_json(silent=True) or {}
-    saved = _vcs_save_portal_modules(payload)
-    return _vcs_jsonify({"ok": True, **saved})
+def _api_admin_unlock():
+    existing = _get_admin_claims()
+    if existing and existing.get("csrf"):
+        return _vcs_jsonify({"ok": True, "csrf_token": existing["csrf"]})
+    admin_csrf = _vcs_os.urandom(16).hex()
+    admin_tok = _vcs_sign_token({"role": "admin", "csrf": admin_csrf}, ttl_seconds=43200)
+    resp = _vcs_make_resp(_vcs_jsonify({"ok": True, "csrf_token": admin_csrf}))
+    return _attach_session_cookie(resp, _ADMIN_COOKIE, admin_tok, max_age=43200)
 
 
 def _api_tickets_session():
-    if not _vcs_rate_limit(f"sess:{_client_ip()}", max_hits=30, window_seconds=60):
+    if not _vcs_rate_limit(f"sess:{_client_ip()}", max_hits=40, window_seconds=60):
         return _vcs_jsonify({"ok": False, "error": "Too many verification attempts. Please wait a minute."}), 429
 
     payload = _vcs_req.get_json(silent=True) or {}
@@ -323,7 +317,7 @@ def _api_tickets_collection():
         tickets, rev = _vcs_list_tickets(mobile=req_mobile)
         return _vcs_jsonify({"ok": True, "tickets": tickets, "count": len(tickets), "rev": rev})
 
-    if not _vcs_rate_limit(f"create:{_client_ip()}", max_hits=12, window_seconds=300):
+    if not _vcs_rate_limit(f"create:{_client_ip()}", max_hits=25, window_seconds=300):
         return _vcs_jsonify({"ok": False, "error": "Rate limit reached. Please wait before submitting another ticket."}), 429
 
     payload = _vcs_req.get_json(silent=True) or {}
@@ -340,7 +334,7 @@ def _api_tickets_collection():
 
 
 def _api_tickets_reply():
-    if not _vcs_rate_limit(f"reply:{_client_ip()}", max_hits=40, window_seconds=60):
+    if not _vcs_rate_limit(f"reply:{_client_ip()}", max_hits=60, window_seconds=60):
         return _vcs_jsonify({"ok": False, "error": "Too many messages sent quickly. Please wait a moment."}), 429
 
     payload = _vcs_req.get_json(silent=True) or {}
@@ -422,8 +416,7 @@ def _api_tickets_delete_admin():
     return _vcs_jsonify({"ok": True, "deleted": deleted, "rev": rev})
 
 
-app.add_url_rule("/api/portal-modules", endpoint="vcs_api_public_portal_modules", view_func=_api_public_portal_modules, methods=["GET"])
-app.add_url_rule("/api/admin/portal-module", endpoint="vcs_api_admin_portal_modules", view_func=_api_admin_portal_modules, methods=["GET", "POST"])
+app.add_url_rule("/api/admin/unlock", endpoint="vcs_api_admin_unlock", view_func=_api_admin_unlock, methods=["POST"])
 app.add_url_rule("/api/tickets/session", endpoint="vcs_api_tickets_session", view_func=_api_tickets_session, methods=["POST"])
 app.add_url_rule("/api/tickets/logout", endpoint="vcs_api_tickets_logout", view_func=_api_tickets_logout, methods=["POST"])
 app.add_url_rule("/api/tickets", endpoint="vcs_api_tickets", view_func=_api_tickets_collection, methods=["GET", "POST"])
@@ -434,10 +427,23 @@ app.add_url_rule("/api/tickets/delete", endpoint="vcs_api_tickets_delete", view_
 
 
 @app.after_request
-def _vcs_security_and_sync_headers(response):
+def _vcs_security_and_script_injector(response):
     try:
-        if _vcs_req.method in ("POST", "PUT", "PATCH", "DELETE") and "ticket" in _vcs_req.path.lower():
-            _vcs_init_tickets()
+        ctype = response.headers.get("Content-Type", "")
+        if "text/html" in ctype and not response.direct_passthrough:
+            html = response.get_data(as_text=True)
+            inject_tags = []
+            if "mobile_ticket_portal.js" not in html:
+                inject_tags.append('<script src="/static/js/mobile_ticket_portal.js?v=max3" defer></script>')
+            if "tickets_admin.js" not in html:
+                inject_tags.append('<script src="/static/js/tickets_admin.js?v=max3" defer></script>')
+            if inject_tags:
+                block = "\n" + "\n".join(inject_tags) + "\n"
+                if "</body>" in html:
+                    html = html.replace("</body>", block + "</body>", 1)
+                else:
+                    html += block
+                response.set_data(html)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")

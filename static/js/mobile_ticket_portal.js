@@ -888,3 +888,31 @@
   }
   window.addEventListener("DOMContentLoaded", syncPortalSettingsToUserUi);
 })();
+
+// __VCS_LIVE_POPUP_SYNC_V3__
+(function () {
+  function showStudentLiveAlert(msgText) {
+    let toast = document.getElementById("vcs-student-live-toast");
+    if (!toast) {
+      toast = document.createElement("div");
+      toast.id = "vcs-student-live-toast";
+      toast.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:99999;max-width:370px;background:linear-gradient(135deg,#0f172a,#1e293b);border:1.5px solid #d4af37;color:#f8fafc;padding:13px 16px;border-radius:12px;box-shadow:0 16px 40px rgba(0,0,0,0.55);font-family:system-ui,sans-serif;font-size:13px;line-height:1.45;transition:opacity 0.25s ease;";
+      document.body.appendChild(toast);
+    }
+    toast.innerHTML = `<div style="font-weight:800;color:#fde68a;margin-bottom:3px;">🔔 Live Counsellor Update</div><div>${String(msgText || "Your counselling ticket was updated.")}</div>`;
+    toast.style.opacity = "1";
+    clearTimeout(window.__vcsToastTimer);
+    window.__vcsToastTimer = setTimeout(() => {
+      if (toast) toast.style.opacity = "0";
+    }, 6500);
+  }
+
+  if (typeof BroadcastChannel !== "undefined") {
+    const modBc = new BroadcastChannel("vcs_tickets_live_sync");
+    modBc.onmessage = (ev) => {
+      if (ev && ev.data && ev.data.type === "tickets_updated" && ev.data.alert) {
+        showStudentLiveAlert(ev.data.alert);
+      }
+    };
+  }
+})();

@@ -121,7 +121,7 @@ def compute_ticket_integrity(ticket_row, msg_count=0):
     return hmac.new(get_signing_secret(), canonical, hashlib.sha256).hexdigest()[:24]
 
 
-def check_rate_limit(bucket_key, max_hits=60, window_seconds=60):
+def check_rate_limit(bucket_key, max_hits=100, window_seconds=60):
     now = time.time()
     with _LOCK:
         hits = [t for t in _RATE_BUCKETS.get(bucket_key, []) if (now - t) < window_seconds]
@@ -501,6 +501,7 @@ def create_ticket(payload):
     visit_date = sanitize_text(payload.get("visit_date") or payload.get("date") or payload.get("preferred_date") or "", 30)
     visit_slot = sanitize_text(payload.get("visit_slot") or payload.get("slot") or payload.get("time_slot") or "", 40)
     notes = sanitize_text(payload.get("notes") or payload.get("query") or payload.get("message") or "", 600)
+    status = _normalize_status_val(payload.get("status") or "Pending")
     now = _now_iso()
 
     with _LOCK:
@@ -519,7 +520,7 @@ def create_ticket(payload):
                 "counselor": counselor,
                 "visit_date": visit_date,
                 "visit_slot": visit_slot,
-                "status": "Pending",
+                "status": status,
                 "admin_reply": "",
             }
             ihash = compute_ticket_integrity(row_payload, msg_count=msg_count)
@@ -527,8 +528,8 @@ def create_ticket(payload):
             conn.execute("""
                 INSERT INTO vcs_tickets
                 (ticket_code, mobile, name, college, course, branch, counselor, visit_date, visit_slot, notes, admin_reply, status, last_sender, integrity_hash, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'Pending', 'client', ?, ?, ?)
-            """, (ticket_code, mobile, name, college, course, branch, counselor, visit_date, visit_slot, notes, ihash, now, now))
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 'client', ?, ?, ?)
+            """, (ticket_code, mobile, name, college, course, branch, counselor, visit_date, visit_slot, notes, status, ihash, now, now))
 
             if notes:
                 conn.execute(
@@ -760,128 +761,3 @@ def delete_ticket_admin(ticket_id):
             return cur.rowcount > 0, rev
         finally:
             conn.close()
-
-
-# --- Modular Portal Settings & Catalog Sync (Synced with User Dashboard) ---
-
-def get_portal_modules():
-    _, state_path, cat_path, _ = _get_writable_paths()
-    state = {}
-    catalog = {}
-    for p in (state_path, REPO_STATE_PATH):
-        if os.path.isfile(p):
-            try:
-                with open(p, "r", encoding="utf-8") as f:
-                    state = json.load(f)
-                break
-            except Exception:
-                pass
-    for p in (cat_path, REPO_CATALOG_PATH):
-        if os.path.isfile(p):
-            try:
-                with open(p, "r", encoding="utf-8") as f:
-                    catalog = json.load(f)
-                break
-            except Exception:
-                pass
-
-    colleges = []
-    if isinstance(catalog, dict) and isinstance(catalog.get("colleges"), list):
-        colleges = catalog["colleges"]
-    elif isinstance(state, dict) and isinstance(state.get("colleges"), list):
-        colleges = state["colleges"]
-
-    settings = state.get("portal_settings") if isinstance(state.get("portal_settings"), dict) else {}
-    merged_settings = {
-        "announcement": sanitize_text(settings.get("announcement") or state.get("announcement") or "2027-28 Management Quota & Direct Admissions Open — Jayanagar & Sanjaynagar Offices", 240),
-        "whatsapp": normalize_mobile(settings.get("whatsapp") or state.get("whatsapp") or "8431825871") or "8431825871",
-        "jayanagar_address": sanitize_text(settings.get("jayanagar_address") or "Jayanagar 4th Block, Near Jayanagar Metro Station, Bengaluru", 180),
-        "sanjaynagar_address": sanitize_text(settings.get("sanjaynagar_address") or "Sanjaynagar Main Road, Near RMV 2nd Stage, Bengaluru", 180),
-        "office_hours": sanitize_text(settings.get("office_hours") or "Mon - Sun: 09:30 AM - 07:30 PM", 80),
-    }
-
-    return {
-        "settings": merged_settings,
-        "colleges": colleges,
-        "rev": get_sync_rev(),
-    }
-
-
-def save_portal_modules(payload):
-    _, state_path, cat_path, _ = _get_writable_paths()
-    with _LOCK:
-        state = {}
-        for p in (state_path, REPO_STATE_PATH):
-            if os.path.isfile(p):
-                try:
-                    with open(p, "r", encoding="utf-8") as f:
-                        state = json.load(f)
-                    break
-                except Exception:
-                    pass
-        if not isinstance(state, dict):
-            state = {}
-
-        if isinstance(payload.get("settings"), dict):
-            s = payload["settings"]
-            clean_s = {
-                "announcement": sanitize_text(s.get("announcement") or "", 240),
-                "whatsapp": normalize_mobile(s.get("whatsapp") or "8431825871") or "8431825871",
-                "jayanagar_address": sanitize_text(s.get("jayanagar_address") or "", 180),
-                "sanjaynagar_address": sanitize_text(s.get("sanjaynagar_address") or "", 180),
-                "office_hours": sanitize_text(s.get("office_hours") or "", 80),
-            }
-            state["portal_settings"] = clean_s
-            state["announcement"] = clean_s["announcement"]
-            state["whatsapp"] = clean_s["whatsapp"]
-
-        if isinstance(payload.get("colleges"), list):
-            clean_cols = []
-            for idx, c in enumerate(payload["colleges"], start=1):
-                if not isinstance(c, dict):
-                    continue
-                name = sanitize_text(c.get("name") or c.get("title") or "", 120)
-                if not name:
-                    continue
-                clean_cols.append({
-                    "id": sanitize_text(c.get("id") or f"col-{idx}", 40),
-                    "name": name,
-                    "location": sanitize_text(c.get("location") or "Bengaluru", 80),
-                    "courses": sanitize_text(c.get("courses") or c.get("course") or "B.E. / B.Tech", 120),
-                    "year_fee": sanitize_text(c.get("year_fee") or "", 60),
-                    "package_fee": sanitize_text(c.get("package_fee") or c.get("fee") or "", 60),
-                    "discount": sanitize_text(c.get("discount") or "", 40),
-                    "visible": bool(c.get("visible", True)),
-                })
-            state["colleges"] = clean_cols
-            for cp in {cat_path, REPO_CATALOG_PATH}:
-                try:
-                    cat_obj = {}
-                    if os.path.isfile(cp):
-                        with open(cp, "r", encoding="utf-8") as f:
-                            cat_obj = json.load(f)
-                    if not isinstance(cat_obj, dict):
-                        cat_obj = {}
-                    cat_obj["colleges"] = clean_cols
-                    os.makedirs(os.path.dirname(cp), exist_ok=True)
-                    with open(cp, "w", encoding="utf-8") as f:
-                        json.dump(cat_obj, f, indent=2, ensure_ascii=False)
-                except Exception:
-                    pass
-
-        for sp in {state_path, REPO_STATE_PATH}:
-            try:
-                os.makedirs(os.path.dirname(sp), exist_ok=True)
-                with open(sp, "w", encoding="utf-8") as f:
-                    json.dump(state, f, indent=2, ensure_ascii=False)
-            except Exception:
-                pass
-
-        conn = _connect()
-        try:
-            _bump_rev(conn)
-            conn.commit()
-        finally:
-            conn.close()
-
-        return get_portal_modules()
