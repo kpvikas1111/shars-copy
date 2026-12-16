@@ -188,6 +188,20 @@ app.add_url_rule("/api/tickets/delete", endpoint="vcs_api_tickets_delete", view_
 # --- VCS_UNIFIED_TICKETS_AND_ADMIN_END ---
 
 
+
+# --- VCS_MOBILE_LOOKUP_SYNC_HOOK ---
+@app.after_request
+def _sync_tickets_after_native_post(response):
+    try:
+        from flask import request as _req
+        if _req.method in ("POST", "PUT", "PATCH", "DELETE") and "ticket" in _req.path.lower():
+            from services.tickets_sync import init_tickets_db as _reinit
+            _reinit()
+    except Exception:
+        pass
+    return response
+
+
 if __name__ == "__main__":
     if not os.environ.get("VERCEL"):
         threading.Timer(1.2, lambda: webbrowser.open("http://127.0.0.1:5000")).start()
