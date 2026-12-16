@@ -1,7 +1,7 @@
 {
-  "updated_ts": 1796228521.150918,
-  "last_synced": "2026-12-02 21:52:01",
-  "reason": "Restore after pre-push test",
+  "updated_ts": 1797400657.426332,
+  "last_synced": "2026-12-16 11:27:37",
+  "reason": "Seeded from vault_seed.json",
   "vault_hash": "52c8f2c2e869e8c8",
   "total_colleges": 3,
   "visible_colleges": 2,
