@@ -1,955 +1,144 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Vasista Master College &amp; Fee Vault Manager (2027-28)</title>
-<style>
-  :root { --bg:#090d16; --card:#111827; --card2:#0b1120; --border:#1f2937; --accent:#38bdf8; --green:#10b981; --amber:#f59e0b; --red:#ef4444; --text:#f8fafc; --muted:#94a3b8; }
-  * { box-sizing:border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
-  body { margin:0; background:var(--bg); color:var(--text); }
-  .lock-screen { position:fixed; inset:0; background:radial-gradient(circle at top, #1e293b 0%, #060913 75%); display:flex; align-items:center; justify-content:center; z-index:10000; padding:18px; }
-  .lock-screen.hidden { display:none !important; }
-  .lock-card { width:100%; max-width:420px; background:#0f172a; border:1px solid #334155; border-radius:18px; padding:28px; box-shadow:0 25px 70px rgba(0,0,0,0.8); }
-  .lock-card h2 { margin:0 0 6px; font-size:1.25rem; display:flex; align-items:center; gap:8px; }
-  .lock-card p { margin:0 0 18px; font-size:0.85rem; color:var(--muted); line-height:1.45; }
-  .lock-msg { padding:10px 12px; border-radius:8px; font-size:0.82rem; margin-bottom:14px; display:none; word-break:break-word; }
-  .lock-msg.err { display:block; background:rgba(239,68,68,0.16); border:1px solid rgba(239,68,68,0.45); color:#fca5a5; }
-  .lock-msg.info { display:block; background:rgba(56,189,248,0.14); border:1px solid rgba(56,189,248,0.4); color:#7dd3fc; }
-  .topbar { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; padding:14px 22px; background:#0f172a; border-bottom:1px solid var(--border); position:sticky; top:0; z-index:50; }
-  .topbar h1 { margin:0; font-size:1.12rem; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
-  .pill { font-size:0.74rem; padding:4px 10px; border-radius:999px; background:rgba(16,185,129,0.16); color:#34d399; border:1px solid rgba(16,185,129,0.4); font-weight:700; }
-  .pill-warn { font-size:0.74rem; padding:4px 10px; border-radius:999px; background:rgba(245,158,11,0.18); color:#fbbf24; border:1px solid rgba(245,158,11,0.45); font-weight:700; }
-  .pill-hidden { font-size:0.68rem; padding:2px 8px; border-radius:999px; background:rgba(245,158,11,0.18); color:#fbbf24; border:1px solid rgba(245,158,11,0.45); font-weight:700; }
-  .pill-visible { font-size:0.68rem; padding:2px 8px; border-radius:999px; background:rgba(16,185,129,0.15); color:#34d399; border:1px solid rgba(16,185,129,0.35); font-weight:700; }
-  .cloud-banner { max-width:1420px; margin:14px auto 0; padding:12px 18px; border-radius:12px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.45); display:none; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; }
-  .container { max-width:1420px; margin:16px auto; padding:0 18px 60px; display:grid; grid-template-columns: 360px 1fr; gap:18px; }
-  @media(max-width: 960px){ .container { grid-template-columns: 1fr; } }
-  .panel { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px; }
-  .col-item { padding:10px 12px; border-radius:10px; border:1px solid transparent; cursor:pointer; margin-bottom:7px; background:var(--card2); display:flex; justify-content:space-between; align-items:center; gap:8px; }
-  .col-item:hover { border-color:#334155; }
-  .col-item.active { border-color:var(--accent); background:rgba(56,189,248,0.12); }
-  .col-item.is-hidden { opacity:0.72; border-left:3px solid var(--amber); }
-  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:10px; margin-bottom:12px; }
-  label { display:block; font-size:0.74rem; color:var(--muted); margin-bottom:4px; font-weight:600; }
-  input, select, textarea { width:100%; padding:9px 11px; border-radius:8px; border:1px solid #334155; background:#020617; color:#fff; font-size:0.86rem; }
-  input:focus { outline:none; border-color:var(--accent); }
-  .btn { padding:8px 13px; border-radius:8px; border:none; font-weight:700; font-size:0.81rem; cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; justify-content:center; gap:6px; }
-  .btn:disabled { opacity:0.55; cursor:not-allowed; }
-  .btn-primary { background:#2563eb; color:#fff; }
-  .btn-green { background:var(--green); color:#052e16; }
-  .btn-amber { background:rgba(245,158,11,0.2); color:#fbbf24; border:1px solid rgba(245,158,11,0.45); }
-  .btn-ghost { background:#1e293b; color:#f8fafc; border:1px solid #334155; }
-  .btn-danger { background:rgba(239,68,68,0.2); color:#fca5a5; border:1px solid rgba(239,68,68,0.4); }
-  .btn-sm { padding:5px 9px; font-size:0.75rem; }
-  .course-card { background:var(--card2); border:1px solid #1e293b; border-radius:10px; padding:12px; margin-bottom:10px; }
-  .course-card.is-hidden { opacity:0.65; border:1px dashed rgba(245,158,11,0.55); background:rgba(245,158,11,0.04); }
-  .course-head { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px; border-bottom:1px solid #1e293b; padding-bottom:6px; }
-  .status-bar { font-size:0.84rem; font-weight:600; color:var(--accent); margin-bottom:10px; padding:8px 12px; background:#0b1120; border-radius:8px; border:1px solid #1e293b; }
-  .vis-banner { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; padding:10px 14px; border-radius:10px; margin-bottom:14px; }
-  .vis-banner.visible { background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.35); }
-  .vis-banner.hidden { background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.45); }
-  .modal-backdrop { position:fixed; inset:0; background:rgba(2,6,23,0.78); backdrop-filter:blur(4px); display:none; align-items:center; justify-content:center; z-index:9999; padding:16px; }
-  .modal-backdrop.open { display:flex; }
-  .modal-card { width:100%; max-width:580px; background:#0f172a; border:1px solid #334155; border-radius:16px; box-shadow:0 24px 60px rgba(0,0,0,0.65); overflow:hidden; }
-  .modal-head { padding:14px 18px; background:#1e293b; display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; }
-  .modal-body { padding:18px; max-height:72vh; overflow-y:auto; font-size:0.88rem; line-height:1.5; }
-  .receipt-box { background:#020617; border:1px solid #1e293b; border-radius:10px; padding:12px; margin:10px 0; }
-  .receipt-box h4 { margin:0 0 6px; font-size:0.78rem; text-transform:uppercase; letter-spacing:0.04em; color:var(--accent); }
-  .receipt-list { margin:0; padding-left:18px; color:#e2e8f0; }
-  .receipt-list li { margin-bottom:4px; }
-  .modal-foot { padding:12px 18px; background:#0b1120; border-top:1px solid #1e293b; display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
-</style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Master College &amp; Fee Vault — Vasista Career Solutions</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/vault.css">
 </head>
 <body>
 
-<div class="lock-screen" id="vaultLockScreen">
-  <div class="lock-card">
-    <h2>&#128274; Vasista Master Vault</h2>
-    <p>Restricted access. Enter your Master Vault username and passcode to manage colleges, courses, and fees.</p>
-    <div class="lock-msg" id="vaultLoginMsg"></div>
-    <form id="vaultLoginForm" onsubmit="event.preventDefault(); doVaultLogin();">
+  <div class="lock-screen" id="vaultLockScreen">
+    <div class="lock-card">
+      <h2>Vasista Master Vault</h2>
+      <p>Sign in with your Master Vault credentials to manage colleges, courses, and fee packages.</p>
+      <div class="lock-msg" id="vaultLoginMsg"></div>
       <div style="margin-bottom:12px;">
         <label for="vLoginUser">Username</label>
-        <input id="vLoginUser" name="vault_user" type="text" autocomplete="off" spellcheck="false" placeholder="vault">
+        <input id="vLoginUser" type="text" autocomplete="off" spellcheck="false" placeholder="Username">
       </div>
       <div style="margin-bottom:16px;">
         <label for="vLoginPass">Vault Passcode</label>
-        <input id="vLoginPass" name="vault_pass" type="password" autocomplete="new-password" placeholder="6767">
+        <input id="vLoginPass" type="password" autocomplete="new-password" placeholder="Passcode">
       </div>
-      <button type="submit" class="btn btn-green" id="vLoginBtn" style="width:100%;padding:11px;font-size:0.9rem;">&#128275; Unlock Master Vault</button>
-    </form>
-    <div style="margin-top:14px;text-align:center;">
-      <a href="/" style="color:var(--muted);font-size:0.8rem;text-decoration:none;">&larr; Back to User Dashboard</a>
-    </div>
-  </div>
-</div>
-
-<div id="vaultAppShell" style="display:none;">
-  <div class="topbar">
-    <div>
-      <h1>&#128452;&#65039; Vasista Master College &amp; Fee Vault Manager <span class="pill" id="envBadge">Loading...</span></h1>
-      <small style="color:var(--muted);" id="vaultPathHint">Signed in as vault</small>
-    </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <button type="button" class="btn btn-primary" onclick="pushVaultToSite()">&#128260; Force-Sync Visible to Main Website</button>
-      <button type="button" class="btn btn-green" onclick="prepareDragDropFolder()">&#128230; Prepare Folder for Vercel Drop</button>
-      <button type="button" class="btn btn-ghost" id="publishVercelBtn" onclick="publishLiveToVercel()">&#128640; CLI Deploy</button>
-      <a class="btn btn-ghost" href="https://vasista-career-portal-live.vercel.app/" target="_blank">&#9729;&#65039; Live Vercel Site &#8599;</a>
-      <a class="btn btn-ghost" href="/" target="_blank">&#127760; Open Main Dashboard &#8599;</a>
-      <button type="button" class="btn btn-danger" onclick="lockVaultNow()">&#128274; Lock Vault</button>
+      <button type="button" class="btn btn-primary" id="vLoginBtn" style="width:100%;padding:10px;">Unlock Vault</button>
+      <div style="margin-top:14px;text-align:center;">
+        <a href="/" style="color:var(--ink-muted);font-size:0.82rem;">Back to Public Portal</a>
+      </div>
     </div>
   </div>
 
-  <div class="cloud-banner" id="vercelEphemeralBanner">
-    <div style="font-size:0.83rem;line-height:1.45;">
-      <strong style="color:#fbbf24;">&#9888;&#65039; Vercel Cloud Snapshot Mode:</strong>
-      Make permanent edits in your <strong>Local PC Vault Manager</strong> (<code>http://127.0.0.1:5000/vault-manager</code>) or connect Upstash Cloud KV for instant multi-device sync.
-    </div>
-    <button type="button" class="btn btn-amber btn-sm" onclick="connectCloudKvFromUi()">&#9729;&#65039; Connect Cloud KV Auto-Sync</button>
-  </div>
+  <div id="vaultAppShell" style="display:none;">
+    <header class="topbar">
+      <div>
+        <h1>Vasista Master Vault</h1>
+        <div class="topbar-sub" id="vaultPathHint">Signed in</div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn btn-primary" id="pushSiteBtn">Sync Visible to Public Site</button>
+        <a class="btn btn-secondary" href="/" target="_blank">Open Public Portal</a>
+        <button type="button" class="btn btn-danger" id="lockVaultBtn">Lock Vault</button>
+      </div>
+    </header>
 
-  <div class="container">
-    <div>
-      <div class="panel" style="margin-bottom:16px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-          <strong id="vaultCountLabel" style="font-size:0.85rem;">Colleges (Loading...)</strong>
-          <button type="button" class="btn btn-green btn-sm" onclick="createNewCollege()">+ New College</button>
+    <div class="layout">
+      <aside>
+        <div class="panel">
+          <div class="panel-head">
+            <h3 id="vaultCountLabel">Colleges</h3>
+            <button type="button" class="btn btn-primary btn-sm" id="newCollegeBtn">+ New College</button>
+          </div>
+          <div id="collegeList" style="max-height:420px;overflow-y:auto;"></div>
         </div>
-        <div id="collegeList" style="max-height:460px;overflow-y:auto;"></div>
-      </div>
 
-      <div class="panel" style="margin-bottom:16px;">
-        <strong style="display:block;margin-bottom:8px;">&#128228; Upload / Download Master Data</strong>
-        <div style="display:flex;gap:6px;margin-bottom:10px;">
-          <button type="button" class="btn btn-ghost btn-sm" onclick="exportVaultFile('json')">&#11015; Export JSON</button>
-          <button type="button" class="btn btn-ghost btn-sm" onclick="exportVaultFile('csv')">&#11015; Export CSV</button>
+        <div class="panel">
+          <div class="panel-head">
+            <h3>Excel Bulk Upload &amp; Export</h3>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <button type="button" class="btn btn-primary btn-sm" id="sampleExcelBtn" style="width:100%;">Download Sample Excel (.xlsx)</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="exportJsonBtn" style="flex:1;">Export JSON</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="exportCsvBtn" style="flex:1;">Export CSV</button>
+          </div>
+          <label for="importFile">Upload Excel (.xlsx), CSV, or JSON</label>
+          <input type="file" id="importFile" accept=".xlsx,.xls,.csv,.json" style="margin-bottom:8px;">
+          <select id="importMode" style="margin-bottom:8px;">
+            <option value="merge">Merge / Update Matching Colleges</option>
+            <option value="replace">Replace All Colleges</option>
+          </select>
+          <button type="button" class="btn btn-secondary btn-sm" id="importBtn" style="width:100%;">Upload &amp; Auto-Fill Fields</button>
         </div>
-        <input type="file" id="importFile" accept=".json,.csv" style="margin-bottom:6px;">
-        <select id="importMode" style="margin-bottom:8px;">
-          <option value="merge">Merge / Update Matching Colleges</option>
-          <option value="replace">Replace All Colleges</option>
-        </select>
-        <button type="button" class="btn btn-primary btn-sm" style="width:100%;justify-content:center;" onclick="uploadImportFile()">&#11014; Upload &amp; Sync to Main Website</button>
-      </div>
 
-      <div class="panel">
-        <strong style="display:block;margin-bottom:8px;">&#128338; Auto-Snapshots (1-Click Restore)</strong>
-        <div id="snapshotList" style="max-height:210px;overflow-y:auto;font-size:0.78rem;"></div>
-      </div>
-    </div>
-
-    <div class="panel">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-        <h2 style="margin:0;font-size:1.05rem;">&#127963;&#65039; Edit College Details, Visibility, Courses &amp; Offer Prices</h2>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-danger btn-sm" onclick="deleteActiveCollege()">&#128465; Delete College</button>
-          <button type="button" class="btn btn-green" onclick="saveActiveCollege()">&#128190; Save to Vault &amp; Sync Website</button>
+        <div class="panel">
+          <div class="panel-head">
+            <h3>Snapshots</h3>
+          </div>
+          <div id="snapshotList" style="max-height:220px;overflow-y:auto;"></div>
         </div>
-      </div>
-      <div id="globalStatus" class="status-bar">Loading Master Vault...</div>
+      </aside>
 
-      <div id="collegeVisibilityBanner" class="vis-banner visible">
-        <div>
-          <strong id="visBannerTitle">&#128065;&#65039; College Status: Visible on Main Website</strong>
-          <div id="visBannerSub" style="font-size:0.78rem;color:var(--muted);">Students and users can view this college and its visible courses on the User Dashboard.</div>
+      <main class="panel">
+        <div class="panel-head">
+          <h2>Edit College, Visibility &amp; Courses</h2>
+          <div class="actions">
+            <button type="button" class="btn btn-danger btn-sm" id="deleteCollegeBtn">Delete College</button>
+            <button type="button" class="btn btn-primary" id="saveCollegeBtn">Save &amp; Sync</button>
+          </div>
         </div>
-        <button type="button" id="toggleCollegeHideBtn" class="btn btn-amber btn-sm" onclick="toggleActiveCollegeVisibility()">&#128683; Hide College from Main Website</button>
-      </div>
 
-      <div class="grid">
-        <div style="grid-column:span 2;"><label>College Name (2027-28 Title)</label><input id="fName"></div>
-        <div><label>Short Name</label><input id="fShort"></div>
-        <div><label>Stream / Category</label><input id="fStream"></div>
-        <div style="grid-column:span 2;"><label>Location</label><input id="fLoc"></div>
-        <div><label>Rating</label><input id="fRating" type="number" step="0.1" min="1" max="5"></div>
-        <div><label>Campus Photo Path / URL</label><input id="fPhoto"></div>
-        <div style="grid-column:span 2;"><label>Placement Highlight</label><input id="fPlacement"></div>
-        <div style="grid-column:span 2;"><label>Description</label><input id="fDesc"></div>
-      </div>
+        <div id="globalStatus" class="status-bar">Loading vault...</div>
 
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin:14px 0 8px;">
-        <strong style="color:#facc15;">&#128218; Courses &amp; Independent Year-Wise / Total Package Pricing</strong>
-        <button type="button" class="btn btn-ghost btn-sm" onclick="addCourseRow()">+ Add Branch / Course</button>
-      </div>
-      <div id="courseCards"></div>
+        <div id="collegeVisibilityBanner" class="vis-banner visible">
+          <div>
+            <strong id="visBannerTitle">Visible on Public Site</strong>
+            <div id="visBannerSub" style="font-size:0.8rem;color:var(--ink-muted);">Students can view this college and its visible courses.</div>
+          </div>
+          <button type="button" id="toggleCollegeHideBtn" class="btn btn-amber btn-sm">Hide College</button>
+        </div>
+
+        <div class="grid">
+          <div style="grid-column:span 2;">
+            <label for="fName">College Name</label>
+            <input id="fName">
+          </div>
+          <div>
+            <label for="fShort">Short Name</label>
+            <input id="fShort">
+          </div>
+          <div>
+            <label for="fStream">Stream</label>
+            <input id="fStream">
+          </div>
+          <div style="grid-column:span 2;">
+            <label for="fLoc">Location</label>
+            <input id="fLoc">
+          </div>
+          <div>
+            <label for="fRating">Rating</label>
+            <input id="fRating" type="number" step="0.1" min="1" max="5">
+          </div>
+          <div>
+            <label for="fPhoto">Campus Photo Path / URL</label>
+            <input id="fPhoto" placeholder="/static/images/colleges/bmsit.jpg">
+          </div>
+          <div style="grid-column:span 2;">
+            <label for="fDesc">Description</label>
+            <input id="fDesc">
+          </div>
+        </div>
+
+        <div class="panel-head" style="margin-top:16px;">
+          <h3>Courses &amp; Fee Packages</h3>
+          <button type="button" class="btn btn-secondary btn-sm" id="addCourseBtn">+ Add Course</button>
+        </div>
+        <div id="courseCards"></div>
+      </main>
     </div>
   </div>
-</div>
 
-<div class="modal-backdrop" id="actionModal" onclick="if(event.target===this) closeActionModal()">
-  <div class="modal-card">
-    <div class="modal-head">
-      <strong id="modalTitle" style="font-size:0.98rem;">Action &amp; Sync Receipt</strong>
-      <button type="button" class="btn btn-ghost btn-sm" onclick="closeActionModal()">&#10005; Close</button>
-    </div>
-    <div class="modal-body">
-      <div id="modalSummary" style="font-weight:600;color:#f8fafc;"></div>
-      <div class="receipt-box">
-        <h4>What Changed</h4>
-        <ul class="receipt-list" id="modalChangesList"></ul>
-      </div>
-      <div class="receipt-box">
-        <h4>Where It Updated &amp; Synced</h4>
-        <ul class="receipt-list" id="modalTargetsList"></ul>
-      </div>
-    </div>
-    <div class="modal-foot">
-      <a class="btn btn-ghost btn-sm" href="/" target="_blank">Verify on Main Dashboard &#8599;</a>
-      <button type="button" class="btn btn-primary btn-sm" onclick="closeActionModal()">OK, Got It</button>
-    </div>
-  </div>
-</div>
-
-<script>
-window.onerror = function(msg, src, line) {
-  var el = document.getElementById("vaultLoginMsg");
-  if (el) {
-    el.className = "lock-msg err";
-    el.textContent = "Page script notice (line " + line + "): " + msg;
-  }
-};
-
-var vaultToken = "";
-var vaultUnlocked = false;
-try {
-  vaultToken = localStorage.getItem("vasista_vault_tok_clean") || sessionStorage.getItem("vasista_vault_tok_clean") || "";
-  vaultUnlocked = (localStorage.getItem("vasista_vault_open_clean") === "1" || sessionStorage.getItem("vasista_vault_open_clean") === "1");
-} catch (e) {}
-
-var vaultColleges = [];
-var activeCol = null;
-var vaultEnvInfo = { environment: "Local Windows PC", kv_connected: false, db_path: "" };
-var isBusy = false;
-var lastKnownAllHash = null;
-var vaultPollTimer = null;
-
-function vaultHeaders(extra) {
-  var h = Object.assign({}, extra || {});
-  if (vaultToken) h["X-Vault-Token"] = vaultToken;
-  if (vaultUnlocked) {
-    h["X-Vault-User"] = "vault";
-    h["X-Vault-Passcode"] = "6767";
-  }
-  return h;
-}
-
-function setLoginBanner(kind, text) {
-  var el = document.getElementById("vaultLoginMsg");
-  if (!text) {
-    el.className = "lock-msg";
-    el.textContent = "";
-    return;
-  }
-  el.className = "lock-msg " + (kind || "err");
-  el.textContent = text;
-}
-
-function showLockScreen(errMsg) {
-  if (vaultPollTimer) { clearInterval(vaultPollTimer); vaultPollTimer = null; }
-  document.getElementById("vaultAppShell").style.display = "none";
-  var ls = document.getElementById("vaultLockScreen");
-  ls.style.display = "flex";
-  ls.classList.remove("hidden");
-  setLoginBanner(errMsg ? "err" : "", errMsg || "");
-}
-
-function showUnlockedApp() {
-  var ls = document.getElementById("vaultLockScreen");
-  ls.classList.add("hidden");
-  ls.style.display = "none";
-  document.getElementById("vaultAppShell").style.display = "block";
-  startVaultSyncPolling();
-  loadVault();
-}
-
-async function doVaultLogin() {
-  var btn = document.getElementById("vLoginBtn");
-  var uEl = document.getElementById("vLoginUser");
-  var pEl = document.getElementById("vLoginPass");
-  var username = (uEl.value || "").trim().toLowerCase();
-  var password = (pEl.value || "").trim();
-
-  if (!username || !password) {
-    setLoginBanner("err", "Enter both Username (vault) and Vault Passcode (6767).");
-    return;
-  }
-  if (username !== "vault" || password !== "6767") {
-    setLoginBanner("err", "Invalid credentials. Use username 'vault' and passcode '6767'.");
-    return;
-  }
-
-  btn.disabled = true;
-  setLoginBanner("info", "Unlocking Master Vault...");
-  try {
-    var r = await fetch("/api/vault/login?_ts=" + Date.now(), {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Vault-User": "vault",
-        "X-Vault-Passcode": "6767"
-      },
-      cache: "no-store",
-      body: JSON.stringify({ username: username, password: password })
-    });
-    var d = await r.json().catch(function() { return {}; });
-    if (r.status === 401) {
-      setLoginBanner("err", d.error || "Invalid credentials.");
-      return;
-    }
-    vaultToken = d.token || "vault:6767";
-    vaultUnlocked = true;
-    try {
-      localStorage.setItem("vasista_vault_tok_clean", vaultToken);
-      sessionStorage.setItem("vasista_vault_tok_clean", vaultToken);
-      localStorage.setItem("vasista_vault_open_clean", "1");
-      sessionStorage.setItem("vasista_vault_open_clean", "1");
-    } catch (e) {}
-    pEl.value = "";
-    setLoginBanner("", "");
-    showUnlockedApp();
-  } catch (err) {
-    setLoginBanner("err", "Network error connecting to server: " + err.message);
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-async function lockVaultNow() {
-  vaultToken = "";
-  vaultUnlocked = false;
-  try {
-    localStorage.removeItem("vasista_vault_tok_clean");
-    sessionStorage.removeItem("vasista_vault_tok_clean");
-    localStorage.removeItem("vasista_vault_open_clean");
-    sessionStorage.removeItem("vasista_vault_open_clean");
-  } catch (e) {}
-  try { await fetch("/api/vault/logout", { method: "POST" }); } catch (e) {}
-  document.getElementById("vLoginUser").value = "";
-  document.getElementById("vLoginPass").value = "";
-  showLockScreen("Vault locked. Enter username and passcode to unlock.");
-}
-
-function esc(s) {
-  return String(s || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-function showActionReceipt(opts) {
-  var title = opts.title || "Action Completed";
-  var ok = opts.ok !== false;
-  var summary = opts.summary || "";
-  var changes = Array.isArray(opts.changes) && opts.changes.length ? opts.changes : ["Operation completed."];
-  var isCloudNoKv = vaultEnvInfo.environment === "Vercel Cloud" && !vaultEnvInfo.kv_connected;
-  var defaultTargets = isCloudNoKv
-    ? [
-        "Vercel Cloud Temp DB (" + (vaultEnvInfo.db_path || "/tmp") + ")",
-        "Note: Use Local PC Vault Manager (http://127.0.0.1:5000/vault-manager) for permanent cloud updates"
-      ]
-    : [
-        "Master Vault SQLite DB (" + (vaultEnvInfo.db_path || "C:/Vasista_Master_Vault/vasista_vault.db") + ")",
-        "Bundled Project Files (vault_seed.json & portal_state.json)",
-        "Admin Panel & Live User Dashboard (Auto-synced)"
-      ];
-  var targets = Array.isArray(opts.targets) && opts.targets.length ? opts.targets : defaultTargets;
-
-  document.getElementById("modalTitle").textContent = (ok ? "Success: " : "Notice: ") + title;
-  document.getElementById("modalSummary").textContent = summary;
-  document.getElementById("modalChangesList").innerHTML = changes.map(function(item) {
-    return "<li>" + esc(item) + "</li>";
-  }).join("");
-  document.getElementById("modalTargetsList").innerHTML = targets.map(function(item) {
-    return "<li>" + esc(item) + "</li>";
-  }).join("");
-  document.getElementById("actionModal").classList.add("open");
-}
-
-function closeActionModal() {
-  document.getElementById("actionModal").classList.remove("open");
-}
-
-function pingMainWebsiteSync() {
-  try { localStorage.setItem("vasista_sync_ping_v15", JSON.stringify({ ts: Date.now() })); } catch (e) {}
-  try {
-    var bc = new BroadcastChannel("vasista_vault_sync_v15");
-    bc.postMessage({ type: "VAULT_UPDATED", ts: Date.now() });
-    bc.close();
-  } catch (e) {}
-}
-
-function renderSidebarOnly() {
-  var listEl = document.getElementById("collegeList");
-  var prevScroll = listEl.scrollTop;
-  var visCount = vaultColleges.filter(function(c) { return !c.hidden; }).length;
-  document.getElementById("vaultCountLabel").textContent =
-    "Colleges (" + visCount + " Visible / " + (vaultColleges.length - visCount) + " Hidden)";
-
-  if (!vaultColleges.length) {
-    listEl.innerHTML = "<div style='padding:12px;color:var(--muted);font-size:0.84rem;'>No colleges in Vault yet. Click <strong>+ New College</strong> above to add one.</div>";
-    return;
-  }
-
-  listEl.innerHTML = vaultColleges.map(function(c) {
-    var isHid = Boolean(c.hidden);
-    var visCrs = (c.courses || []).filter(function(x) { return !x.hidden; }).length;
-    var totCrs = (c.courses || []).length;
-    var isAct = activeCol && String(activeCol.id) === String(c.id);
-    return (
-      '<div class="col-item ' + (isAct ? 'active' : '') + ' ' + (isHid ? 'is-hidden' : '') + '" onclick="selectCollege(\'' + esc(c.id) + '\')">' +
-        '<div style="min-width:0;flex:1;">' +
-          '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
-            '<strong style="font-size:0.83rem;">' + esc(c.name) + '</strong>' +
-            (isHid ? '<span class="pill-hidden">HIDDEN</span>' : '') +
-          '</div>' +
-          '<small style="color:var(--muted);">' + visCrs + '/' + totCrs + ' courses visible &bull; ' + esc(c.short_name || '') + '</small>' +
-        '</div>' +
-        '<button type="button" class="btn ' + (isHid ? 'btn-green' : 'btn-amber') + ' btn-sm" onclick="event.stopPropagation(); quickToggleCollegeHide(\'' + esc(c.id) + '\')">' +
-          (isHid ? 'Show' : 'Hide') +
-        '</button>' +
-      '</div>'
-    );
-  }).join("");
-  listEl.scrollTop = prevScroll;
-}
-
-async function loadVault(selectId) {
-  var st = document.getElementById("globalStatus");
-  try {
-    var r = await fetch("/api/vault/data?_ts=" + Date.now(), {
-      headers: vaultHeaders(),
-      cache: "no-store"
-    });
-    if (r.status === 401) {
-      vaultUnlocked = false;
-      showLockScreen("Vault authentication required (HTTP 401). Sign in with vault / 6767.");
-      return;
-    }
-    var d = await r.json();
-    if (!d.ok) {
-      st.textContent = "Failed to load Vault: " + (d.error || "Unknown error");
-      return;
-    }
-    vaultColleges = d.colleges || [];
-    vaultEnvInfo = { environment: d.environment, kv_connected: d.kv_connected, db_path: d.db_path };
-
-    var badge = document.getElementById("envBadge");
-    badge.textContent = d.kv_connected ? (d.environment + " + Cloud KV") : d.environment;
-    badge.className = (d.environment === "Vercel Cloud" && !d.kv_connected) ? "pill-warn" : "pill";
-
-    var banner = document.getElementById("vercelEphemeralBanner");
-    banner.style.display = (d.environment === "Vercel Cloud" && !d.kv_connected) ? "flex" : "none";
-
-    document.getElementById("vaultPathHint").textContent = "Signed in as vault | Vault DB: " + d.db_path;
-    renderSidebarOnly();
-
-    var snapEl = document.getElementById("snapshotList");
-    snapEl.innerHTML = (d.snapshots || []).map(function(s) {
-      return (
-        '<div style="padding:7px;border-bottom:1px solid #1e293b;display:flex;justify-content:space-between;align-items:center;gap:6px;">' +
-          '<div><strong>' + esc(s.created_at) + '</strong><br><span style="color:var(--muted);">' + esc(s.reason) + ' (' + s.college_count + ')</span></div>' +
-          '<button type="button" class="btn btn-ghost btn-sm" onclick="restoreSnap(\'' + esc(s.filename) + '\')">Restore</button>' +
-        '</div>'
-      );
-    }).join("") || "<span style='color:var(--muted);'>No snapshots yet.</span>";
-
-    var targetId = selectId || (activeCol && activeCol.id) || (vaultColleges[0] && vaultColleges[0].id);
-    if (targetId) selectCollege(targetId);
-    else createNewCollege();
-    st.textContent = "Loaded " + vaultColleges.length + " colleges. Ready.";
-  } catch (err) {
-    st.textContent = "Error loading Vault: " + err.message;
-  }
-}
-
-function updateCollegeVisibilityBanner() {
-  if (!activeCol) return;
-  var isHid = Boolean(activeCol.hidden);
-  var banner = document.getElementById("collegeVisibilityBanner");
-  var title = document.getElementById("visBannerTitle");
-  var sub = document.getElementById("visBannerSub");
-  var btn = document.getElementById("toggleCollegeHideBtn");
-
-  banner.className = "vis-banner " + (isHid ? "hidden" : "visible");
-  if (isHid) {
-    title.textContent = "College Status: HIDDEN from Main Website";
-    sub.textContent = "Stored safely in Vault, hidden from User Dashboard & Main Website.";
-    btn.className = "btn btn-green btn-sm";
-    btn.textContent = "Unhide & Show on Main Website";
-  } else {
-    title.textContent = "College Status: VISIBLE on Main Website";
-    sub.textContent = "Live on User Dashboard and Admin Panel.";
-    btn.className = "btn btn-amber btn-sm";
-    btn.textContent = "Hide College from Main Website";
-  }
-}
-
-function selectCollege(id) {
-  var found = vaultColleges.find(function(c) { return String(c.id) === String(id); });
-  if (!found) return;
-  activeCol = JSON.parse(JSON.stringify(found));
-  renderSidebarOnly();
-
-  document.getElementById("fName").value = activeCol.name || "";
-  document.getElementById("fShort").value = activeCol.short_name || "";
-  document.getElementById("fStream").value = activeCol.stream || "";
-  document.getElementById("fLoc").value = activeCol.location || "";
-  document.getElementById("fRating").value = activeCol.rating || 4.6;
-  document.getElementById("fPhoto").value = activeCol.image_url || "";
-  document.getElementById("fPlacement").value = activeCol.placement_highlight || "";
-  document.getElementById("fDesc").value = activeCol.description || "";
-  updateCollegeVisibilityBanner();
-  renderCourses();
-}
-
-function createNewCollege() {
-  activeCol = {
-    id: "",
-    name: "New Engineering College - 2027-28 Admissions",
-    short_name: "NEW",
-    stream: "Engineering & Technology",
-    location: "Bengaluru, Karnataka",
-    rating: 4.5,
-    image_url: "/static/images/colleges/rvce.svg",
-    placement_highlight: "2027-28 Admissions Open",
-    description: "",
-    hidden: false,
-    courses: [{
-      id: "",
-      name: "B.E. Computer Science & Engineering (CSE)",
-      stream: "CSE & Core Computing",
-      quota_type: "Management Quota (2026-27 Structure)",
-      duration_years: 4,
-      year_wise_fee: 500000,
-      our_year_wise_fee: 500000,
-      total_package: 0,
-      our_total_package: 0,
-      eligibility: "10+2 PCM (Min 45%)",
-      notes: "",
-      hidden: false
-    }]
-  };
-  document.getElementById("fName").value = activeCol.name;
-  document.getElementById("fShort").value = activeCol.short_name;
-  document.getElementById("fStream").value = activeCol.stream;
-  document.getElementById("fLoc").value = activeCol.location;
-  document.getElementById("fRating").value = activeCol.rating;
-  document.getElementById("fPhoto").value = activeCol.image_url;
-  document.getElementById("fPlacement").value = activeCol.placement_highlight;
-  document.getElementById("fDesc").value = activeCol.description;
-  updateCollegeVisibilityBanner();
-  renderCourses();
-}
-
-async function quickToggleCollegeHide(collegeId) {
-  if (isBusy) return;
-  isBusy = true;
-  var st = document.getElementById("globalStatus");
-  try {
-    var target = vaultColleges.find(function(c) { return String(c.id) === String(collegeId); });
-    st.textContent = "Updating college visibility...";
-    var r = await fetch("/api/vault/toggle-hide", {
-      method: "POST",
-      headers: vaultHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ college_id: collegeId })
-    });
-    if (r.status === 401) { showLockScreen("Session expired."); return; }
-    var d = await r.json();
-    st.textContent = d.ok ? d.message : (d.error || "Failed");
-    if (d.ok) {
-      if (Array.isArray(d.colleges)) vaultColleges = d.colleges;
-      if (activeCol && String(activeCol.id) === String(collegeId)) {
-        activeCol.hidden = d.hidden;
-        updateCollegeVisibilityBanner();
-      }
-      renderSidebarOnly();
-      pingMainWebsiteSync();
-      var visCount = vaultColleges.filter(function(c) { return !c.hidden; }).length;
-      showActionReceipt({
-        title: d.hidden ? "College Hidden from Main Website" : "College Unhidden & Live",
-        ok: true,
-        summary: d.message,
-        changes: [
-          "College: " + (target ? target.name : collegeId),
-          "New Status: " + (d.hidden ? "HIDDEN" : "VISIBLE"),
-          "Portfolio Count: " + visCount + " Visible / " + (vaultColleges.length - visCount) + " Hidden"
-        ]
-      });
-    }
-  } finally {
-    isBusy = false;
-  }
-}
-
-async function toggleActiveCollegeVisibility() {
-  if (!activeCol) return;
-  if (!activeCol.id) {
-    activeCol.hidden = !Boolean(activeCol.hidden);
-    updateCollegeVisibilityBanner();
-    return;
-  }
-  await quickToggleCollegeHide(activeCol.id);
-}
-
-async function toggleCourseHide(idx) {
-  if (isBusy || !activeCol || !activeCol.courses[idx]) return;
-  var crs = activeCol.courses[idx];
-  if (!activeCol.id || !crs.id) {
-    crs.hidden = !Boolean(crs.hidden);
-    renderCourses();
-    return;
-  }
-  isBusy = true;
-  var st = document.getElementById("globalStatus");
-  try {
-    var r = await fetch("/api/vault/toggle-hide", {
-      method: "POST",
-      headers: vaultHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ college_id: activeCol.id, course_id: crs.id })
-    });
-    if (r.status === 401) { showLockScreen("Session expired."); return; }
-    var d = await r.json();
-    st.textContent = d.ok ? d.message : (d.error || "Failed");
-    if (d.ok) {
-      crs.hidden = d.hidden;
-      if (Array.isArray(d.colleges)) vaultColleges = d.colleges;
-      renderSidebarOnly();
-      renderCourses();
-      pingMainWebsiteSync();
-      showActionReceipt({
-        title: d.hidden ? "Course Hidden" : "Course Unhidden",
-        ok: true,
-        summary: d.message,
-        changes: ["College: " + activeCol.name, "Course: " + crs.name]
-      });
-    }
-  } finally {
-    isBusy = false;
-  }
-}
-
-function renderCourses() {
-  var box = document.getElementById("courseCards");
-  if (!activeCol) return;
-  box.innerHTML = (activeCol.courses || []).map(function(c, idx) {
-    var yrs = parseInt(c.duration_years || 4, 10) || 4;
-    var yrFee = Math.round(Number(c.year_wise_fee) || 0);
-    var ourYr = Math.round(Number(c.our_year_wise_fee != null ? c.our_year_wise_fee : yrFee));
-    var totPkg = Math.round(Number(c.total_package) || 0);
-    var ourPkg = Math.round(Number(c.our_total_package) || 0);
-    var baseRef = totPkg > 0 ? totPkg : yrFee;
-    var ourRef = totPkg > 0 ? ourPkg : ourYr;
-    var discAmt = Math.max(0, baseRef - ourRef);
-    var discPct = baseRef > 0 ? Math.round((discAmt / baseRef) * 1000) / 10 : 0;
-    var isHid = Boolean(c.hidden);
-
-    return (
-      '<div class="course-card ' + (isHid ? 'is-hidden' : '') + '">' +
-        '<div class="course-head">' +
-          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-            '<strong style="color:var(--accent);font-size:0.85rem;">#' + (idx + 1) + ' - ' + esc(c.name) + '</strong>' +
-            (isHid ? '<span class="pill-hidden">HIDDEN ON SITE</span>' : '<span class="pill-visible">VISIBLE</span>') +
-          '</div>' +
-          '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
-            '<button type="button" class="btn ' + (isHid ? 'btn-green' : 'btn-amber') + ' btn-sm" onclick="toggleCourseHide(' + idx + ')">' +
-              (isHid ? 'Show Course' : 'Hide Course') +
-            '</button>' +
-            '<button type="button" class="btn btn-danger btn-sm" onclick="removeCourse(' + idx + ')">Remove</button>' +
-          '</div>' +
-        '</div>' +
-        '<div class="grid" style="margin-bottom:0;">' +
-          '<div style="grid-column:span 2;"><label>Course / Branch Name</label><input value="' + esc(c.name) + '" oninput="editCourse(' + idx + ',\'name\',this.value)"></div>' +
-          '<div><label>Stream</label><input value="' + esc(c.stream || '') + '" oninput="editCourse(' + idx + ',\'stream\',this.value)"></div>' +
-          '<div><label>Years</label><input type="number" min="1" max="6" value="' + yrs + '" onchange="editCourse(' + idx + ',\'duration_years\',this.value)"></div>' +
-          '<div><label>Base Year-Wise Fee (Rs/yr)</label><input type="number" step="5000" value="' + yrFee + '" onchange="editCourse(' + idx + ',\'year_wise_fee\',this.value)"></div>' +
-          '<div><label style="color:#38bdf8;">Our Offer / Yr (Rs/yr)</label><input type="number" step="5000" value="' + ourYr + '" style="border-color:#38bdf8;" onchange="editCourse(' + idx + ',\'our_year_wise_fee\',this.value)"></div>' +
-          '<div><label style="color:#fbbf24;">Base Total Package (Rs - Independent)</label><input type="number" step="5000" value="' + totPkg + '" style="border-color:#f59e0b;" onchange="editCourse(' + idx + ',\'total_package\',this.value)"></div>' +
-          '<div><label style="color:#34d399;">Our Total Package (Rs - Independent)</label><input type="number" step="5000" value="' + ourPkg + '" style="border-color:#10b981;font-weight:700;" onchange="editCourse(' + idx + ',\'our_total_package\',this.value)"></div>' +
-          '<div><label>Discount (%)</label><input type="number" step="0.1" value="' + discPct + '" onchange="editCourse(' + idx + ',\'discount_pct\',this.value)"></div>' +
-          '<div><label>Eligibility</label><input value="' + esc(c.eligibility || '') + '" oninput="editCourse(' + idx + ',\'eligibility\',this.value)"></div>' +
-          '<div style="grid-column:span 2;"><label>Fee Notes</label><input value="' + esc(c.notes || '') + '" oninput="editCourse(' + idx + ',\'notes\',this.value)"></div>' +
-        '</div>' +
-      '</div>'
-    );
-  }).join("");
-}
-
-function editCourse(idx, field, val) {
-  var c = activeCol.courses[idx];
-  if (["name", "stream", "eligibility", "notes"].includes(field)) {
-    c[field] = val;
-    return;
-  }
-  var n = Math.max(0, Number(val) || 0);
-  if (field === "duration_years") {
-    c.duration_years = Math.max(1, Math.min(6, Math.round(n)));
-  } else if (field === "year_wise_fee") {
-    c.year_wise_fee = Math.round(n);
-  } else if (field === "our_year_wise_fee") {
-    c.our_year_wise_fee = Math.round(n);
-  } else if (field === "total_package") {
-    c.total_package = Math.round(n);
-  } else if (field === "our_total_package") {
-    c.our_total_package = Math.round(n);
-  } else if (field === "discount_pct") {
-    var pct = Math.max(0, Math.min(100, n));
-    if (Number(c.total_package) > 0) {
-      c.our_total_package = Math.round(Number(c.total_package) * (1 - pct / 100));
-    }
-  }
-  renderCourses();
-}
-
-function addCourseRow() {
-  if (!activeCol) return;
-  activeCol.courses.push({
-    id: "",
-    name: "New Engineering Branch",
-    stream: activeCol.stream || "Engineering",
-    duration_years: 4,
-    year_wise_fee: 400000,
-    our_year_wise_fee: 400000,
-    total_package: 0,
-    our_total_package: 0,
-    eligibility: "10+2 PCM (Min 45%)",
-    notes: "",
-    hidden: false
-  });
-  renderCourses();
-}
-
-function removeCourse(idx) {
-  if (!activeCol) return;
-  activeCol.courses.splice(idx, 1);
-  renderCourses();
-}
-
-async function saveActiveCollege() {
-  if (isBusy || !activeCol) return;
-  isBusy = true;
-  var st = document.getElementById("globalStatus");
-  try {
-    activeCol.name = document.getElementById("fName").value.trim();
-    activeCol.short_name = document.getElementById("fShort").value.trim();
-    activeCol.stream = document.getElementById("fStream").value.trim();
-    activeCol.location = document.getElementById("fLoc").value.trim();
-    activeCol.rating = Number(document.getElementById("fRating").value) || 4.6;
-    activeCol.image_url = document.getElementById("fPhoto").value.trim();
-    activeCol.placement_highlight = document.getElementById("fPlacement").value.trim();
-    activeCol.description = document.getElementById("fDesc").value.trim();
-
-    st.textContent = "Saving to Vault & syncing Main Website...";
-    var r = await fetch("/api/vault/save-college", {
-      method: "POST",
-      headers: vaultHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ college: activeCol, sync_now: true })
-    });
-    if (r.status === 401) { showLockScreen("Session expired."); return; }
-    var d = await r.json();
-    st.textContent = d.ok ? d.message : (d.error || "Save failed");
-    if (d.ok) {
-      if (Array.isArray(d.colleges)) vaultColleges = d.colleges;
-      activeCol.id = d.college_id;
-      renderSidebarOnly();
-      pingMainWebsiteSync();
-      showActionReceipt({
-        title: "College Saved & Synced",
-        ok: true,
-        summary: d.message,
-        changes: ["Saved '" + activeCol.name + "' with " + activeCol.courses.length + " course(s)"]
-      });
-    }
-  } finally {
-    isBusy = false;
-  }
-}
-
-async function deleteActiveCollege() {
-  if (isBusy || !activeCol || !activeCol.id) return;
-  var deletedName = activeCol.name;
-  if (!confirm("Delete '" + deletedName + "' from Vault?")) return;
-  isBusy = true;
-  var st = document.getElementById("globalStatus");
-  try {
-    var r = await fetch("/api/vault/delete-college", {
-      method: "POST",
-      headers: vaultHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ college_id: activeCol.id })
-    });
-    if (r.status === 401) { showLockScreen("Session expired."); return; }
-    var d = await r.json();
-    st.textContent = d.ok ? d.message : d.error;
-    if (d.ok) {
-      activeCol = null;
-      if (Array.isArray(d.colleges)) vaultColleges = d.colleges;
-      renderSidebarOnly();
-      if (vaultColleges[0]) selectCollege(vaultColleges[0].id);
-      else createNewCollege();
-      pingMainWebsiteSync();
-      showActionReceipt({
-        title: "College Deleted",
-        ok: true,
-        summary: d.message,
-        changes: ["Removed '" + deletedName + "'"]
-      });
-    }
-  } finally {
-    isBusy = false;
-  }
-}
-
-async function pushVaultToSite() {
-  if (isBusy) return;
-  isBusy = true;
-  var st = document.getElementById("globalStatus");
-  try {
-    var r = await fetch("/api/vault/push-to-site", {
-      method: "POST",
-      headers: vaultHeaders()
-    });
-    if (r.status === 401) { showLockScreen("Session expired."); return; }
-    var d = await r.json();
-    st.textContent = d.ok ? d.message : d.error;
-    if (d.ok) {
-      pingMainWebsiteSync();
-      showActionReceipt({ title: "Force-Sync Completed", ok: true, summary: d.message, changes: ["Synced visible colleges to User Dashboard"] });
-    }
-  } finally {
-    isBusy = false;
-  }
-}
-
-async function prepareDragDropFolder() {
-  if (isBusy) return;
-  isBusy = true;
-  var st = document.getElementById("globalStatus");
-  try {
-    var r = await fetch("/api/vault/prepare-drop-folder", {
-      method: "POST",
-      headers: vaultHeaders()
-    });
-    if (r.status === 401) { showLockScreen("Session expired."); return; }
-    var d = await r.json();
-    st.textContent = d.ok ? d.message : (d.error || "Failed");
-    showActionReceipt({ title: "Folder Packed for Vercel", ok: d.ok, summary: d.message, changes: ["Updated vault_seed.json & portal_state.json"] });
-  } finally {
-    isBusy = false;
-  }
-}
-
-async function publishLiveToVercel() {
-  if (isBusy) return;
-  isBusy = true;
-  var st = document.getElementById("globalStatus");
-  var btn = document.getElementById("publishVercelBtn");
-  if (btn) btn.disabled = true;
-  st.textContent = "Publishing live to https://vasista-career-portal-live.vercel.app ...";
-  try {
-    var r = await fetch("/api/vault/publish-vercel", {
-      method: "POST",
-      headers: vaultHeaders()
-    });
-    if (r.status === 401) { showLockScreen("Session expired."); return; }
-    var d = await r.json();
-    st.textContent = d.ok ? d.message : (d.error || "Publish notice");
-    showActionReceipt({ title: d.ok ? "Published Live to Vercel" : "Publish Notice", ok: d.ok, summary: d.ok ? d.message : d.error, changes: [] });
-  } finally {
-    isBusy = false;
-    if (btn) btn.disabled = false;
-  }
-}
-
-async function exportVaultFile(fmt) {
-  var r = await fetch("/api/vault/export?format=" + encodeURIComponent(fmt), { headers: vaultHeaders() });
-  if (r.status === 401) { showLockScreen("Session expired."); return; }
-  var blob = await r.blob();
-  var a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "vasista_vault_export." + fmt;
-  a.click();
-}
-
-async function restoreSnap(filename) {
-  if (isBusy || !confirm("Restore snapshot '" + filename + "'?")) return;
-  isBusy = true;
-  try {
-    var r = await fetch("/api/vault/restore-snapshot", {
-      method: "POST",
-      headers: vaultHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ filename: filename })
-    });
-    if (r.status === 401) { showLockScreen("Session expired."); return; }
-    var d = await r.json();
-    if (d.ok) { pingMainWebsiteSync(); await loadVault(); }
-  } finally {
-    isBusy = false;
-  }
-}
-
-async function uploadImportFile() {
-  if (isBusy) return;
-  var inp = document.getElementById("importFile");
-  if (!inp.files || !inp.files[0]) return;
-  isBusy = true;
-  try {
-    var fd = new FormData();
-    fd.append("file", inp.files[0]);
-    fd.append("mode", document.getElementById("importMode").value);
-    var r = await fetch("/api/vault/import", {
-      method: "POST",
-      headers: vaultHeaders(),
-      body: fd
-    });
-    if (r.status === 401) { showLockScreen("Session expired."); return; }
-    var d = await r.json();
-    if (d.ok) { pingMainWebsiteSync(); await loadVault(); }
-  } finally {
-    isBusy = false;
-  }
-}
-
-async function connectCloudKvFromUi() {
-  var kvUrl = prompt("Paste your Upstash / Vercel KV_REST_API_URL (https://...upstash.io):");
-  if (!kvUrl) return;
-  var kvToken = prompt("Paste your KV_REST_API_TOKEN:");
-  if (!kvToken) return;
-  var r = await fetch("/api/vault/save-kv-config", {
-    method: "POST",
-    headers: vaultHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ kv_url: kvUrl, kv_token: kvToken })
-  });
-  if (r.status === 401) { showLockScreen("Session expired."); return; }
-  var d = await r.json();
-  if (d.ok) await loadVault();
-}
-
-function startVaultSyncPolling() {
-  if (vaultPollTimer) clearInterval(vaultPollTimer);
-  vaultPollTimer = setInterval(async function() {
-    if (isBusy) return;
-    var tag = (document.activeElement && document.activeElement.tagName) || "";
-    if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
-    try {
-      var r = await fetch("/api/vault/live-state?_ts=" + Date.now(), { cache: "no-store" });
-      if (!r.ok) return;
-      var d = await r.json();
-      if (!d || !d.ok || !d.all_hash) return;
-      if (lastKnownAllHash === null) { lastKnownAllHash = d.all_hash; return; }
-      if (d.all_hash !== lastKnownAllHash) {
-        lastKnownAllHash = d.all_hash;
-        await loadVault(activeCol && activeCol.id);
-      }
-    } catch (e) {}
-  }, 4000);
-}
-
-if (vaultUnlocked) {
-  showUnlockedApp();
-} else {
-  showLockScreen("");
-}
-</script>
+  <script src="/static/js/vault.js"></script>
 </body>
 </html>

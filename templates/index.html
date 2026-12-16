@@ -335,5 +335,16 @@
 
   <script id="collegesData" type="application/json">{{ colleges | tojson }}</script>
   <script src="/static/js/portal.js"></script>
+
+<!-- VCS_ADMIN_SHORTCUT -->
+<script>
+window.addEventListener("keydown", function(e) {
+  if (e.ctrlKey && e.shiftKey && (e.key === "A" || e.key === "a")) {
+    e.preventDefault();
+    window.location.href = "/admin";
+  }
+});
+</script>
+
 </body>
 </html>
