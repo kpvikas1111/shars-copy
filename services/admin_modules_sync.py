@@ -161,6 +161,7 @@ def _persist_state_and_catalog(state, catalog, active_state_path, active_catalog
         except Exception:
             pass
 
+    _mirror_catalog_to_permanent_vault(catalog)
     durability = _sync_remote_if_configured(state, catalog)
     return durability
 
@@ -408,3 +409,11 @@ def run_full_sync_check(actor="Super Admin"):
             actor=actor,
         )
         return get_full_workspace_state()
+
+
+def _mirror_catalog_to_permanent_vault(catalog_obj):
+    try:
+        from services.permanent_vault_db import persist_catalog_into_vault
+        persist_catalog_into_vault(catalog_obj)
+    except Exception:
+        pass

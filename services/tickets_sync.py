@@ -544,6 +544,7 @@ def create_ticket(payload):
             all_rows = [_attach_thread_and_verification(conn, r) for r in conn.execute("SELECT * FROM vcs_tickets ORDER BY id DESC").fetchall()]
             _mirror_to_json(all_rows)
             rev = int(conn.execute("SELECT v FROM vcs_sync_meta WHERE k = 'rev'").fetchone()["v"])
+            _notify_permanent_crm(created)
             return created, rev
         finally:
             conn.close()
@@ -606,6 +607,7 @@ def append_ticket_reply(ticket_id, message_text, sender_role, owner_mobile=None)
             all_rows = [_attach_thread_and_verification(conn, r) for r in conn.execute("SELECT * FROM vcs_tickets ORDER BY id DESC").fetchall()]
             _mirror_to_json(all_rows)
             rev = int(conn.execute("SELECT v FROM vcs_sync_meta WHERE k = 'rev'").fetchone()["v"])
+            _notify_permanent_crm(updated)
             return updated, rev
         finally:
             conn.close()
@@ -735,6 +737,7 @@ def update_ticket_admin(ticket_id, payload):
             all_rows = [_attach_thread_and_verification(conn, r) for r in conn.execute("SELECT * FROM vcs_tickets ORDER BY id DESC").fetchall()]
             _mirror_to_json(all_rows)
             rev = int(conn.execute("SELECT v FROM vcs_sync_meta WHERE k = 'rev'").fetchone()["v"])
+            _notify_permanent_crm(updated)
             return updated, rev
         finally:
             conn.close()
@@ -761,3 +764,11 @@ def delete_ticket_admin(ticket_id):
             return cur.rowcount > 0, rev
         finally:
             conn.close()
+
+
+def _notify_permanent_crm(ticket_obj):
+    try:
+        from services.permanent_vault_db import sync_ticket_into_crm
+        sync_ticket_into_crm(ticket_obj)
+    except Exception:
+        pass

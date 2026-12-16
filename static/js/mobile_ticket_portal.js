@@ -916,3 +916,49 @@
     };
   }
 })();
+
+// __VCS_ANALYTICS_TELEMETRY_V1__
+(function () {
+  function sendTelemetry(payload) {
+    try {
+      fetch("/api/analytics/track", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        keepalive: true
+      }).catch(() => {});
+    } catch (_) {}
+  }
+
+  let searchTimer = null;
+  document.addEventListener("input", (e) => {
+    const inp = e.target;
+    if (!inp || inp.tagName !== "INPUT") return;
+    if (inp.closest("#vcs-max-ticketing-mount") || inp.closest("#vcs-mcc-dynamic-host")) return;
+    const ph = (inp.placeholder || "").toLowerCase();
+    if (ph.includes("search") || ph.includes("college") || ph.includes("branch") || ph.includes("course")) {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        const q = (inp.value || "").trim();
+        if (q.length < 3) return;
+        const visibleCards = Array.from(document.querySelectorAll("[data-college], .college-card, article")).filter(
+          (c) => window.getComputedStyle(c).display !== "none"
+        ).length;
+        sendTelemetry({ event_type: "search", query_text: q, results_count: visibleCards });
+      }, 900);
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    const btn = e.target && e.target.closest("button, a, [data-college]");
+    if (!btn || btn.closest("#vcs-max-ticketing-mount") || btn.closest("#vcs-mcc-dynamic-host")) return;
+    const txt = (btn.textContent || "").trim();
+    const cKey = btn.getAttribute("data-college") || "";
+    if (/fee|package|structure|view details/i.test(txt) || cKey) {
+      sendTelemetry({
+        event_type: /fee|package|structure/i.test(txt) ? "fee_click" : "college_view",
+        college_key: cKey || txt.slice(0, 40)
+      });
+    }
+  });
+})();
