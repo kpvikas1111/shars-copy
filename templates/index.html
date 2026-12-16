@@ -1,339 +1,617 @@
 <!DOCTYPE html>
-<html lang="en" data-type="service">
+<html lang="en" data-theme="{{ settings.theme or 'premium' }}">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="page-type" content="service">
-  <meta name="site-kind" content="other">
-  <title>{{ settings.consultancy_name | default("Vasista Career Solutions") }} — Bengaluru Admissions &amp; Fee Guide</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:ital,wght@0,500;0,600;0,700;1,600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/css/portal.css">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ settings.consultancy_name or 'Vasista Career Solutions' }} | Management Fees & Admissions Portal</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Playfair+Display:wght@700;800&display=swap" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
 <body>
-
-  <header class="site-header">
-    <div class="container header-inner">
-      <a class="brand" href="#top">
-        <span class="brand-name">{{ settings.consultancy_name | default("Vasista Career Solutions") }}</span>
-        <span class="brand-sub">Bengaluru Admissions &amp; Fee Directory</span>
-      </a>
-      <nav class="nav-links" aria-label="Primary">
-        <a href="#colleges">Colleges &amp; Fees</a>
-        <a href="#visit">Book Office Visit</a>
-        <a href="#offices">Bengaluru Offices</a>
-      </nav>
-      <a class="btn btn-primary btn-sm" href="#visit">Book Counseling</a>
-    </div>
-  </header>
-
-  <main id="top">
-    <section class="section pattern-grid" id="colleges" style="padding-top:36px;">
-      <div class="directory-container">
-        <div class="section-header enter-head" style="margin-bottom:20px;">
-          <div>
-            <h1 style="font-family:var(--font-serif);font-size:clamp(2rem,3.4vw,2.8rem);line-height:1.08;letter-spacing:-0.025em;margin:0 0 6px;">Partner <span class="accent-word accent-underline">Colleges</span> &amp; Fee Directory</h1>
-            <p>Search by college or branch, then click any college tile to view its complete branch-wise fee comparison.</p>
-          </div>
+    <!-- TOP NAVBAR -->
+    <header class="topbar">
+        <div class="brand-wrap" id="brandLogoTap" title="Vasista Career Solutions">
+            <div class="brand-badge">V</div>
+            <div class="brand-text-block">
+                <h1 class="brand-title" id="brandTitleText">{{ settings.consultancy_name or 'Vasista Career Solutions' }}</h1>
+                <p class="brand-sub" id="brandTaglineText">{{ settings.tagline or 'Direct Management Quota & Merit Fee Consultancy — Bengaluru' }}</p>
+            </div>
         </div>
 
-        <div class="directory-layout">
-          <aside class="side-modules" aria-label="Directory filters and quick links">
-            <div class="side-card">
-              <h3>Streams</h3>
-              <div class="side-list">
-                <button type="button" class="side-btn active" data-side-stream="All">
-                  <span>All</span>
-                  <span class="side-count">{{ colleges | length }}</span>
-                </button>
-                <button type="button" class="side-btn" data-side-stream="Engineering">
-                  <span>Engineering</span>
-                  <span class="side-count">{{ colleges | selectattr("stream", "equalto", "Engineering") | list | length }}</span>
-                </button>
-                <button type="button" class="side-btn" data-side-stream="Medical">
-                  <span>Medical</span>
-                  <span class="side-count">{{ colleges | selectattr("stream", "equalto", "Medical") | list | length }}</span>
-                </button>
-                <button type="button" class="side-btn" data-side-stream="Management">
-                  <span>Management</span>
-                  <span class="side-count">{{ colleges | selectattr("stream", "equalto", "Management") | list | length }}</span>
-                </button>
-              </div>
+        <div class="topbar-actions">
+            <input type="text" id="globalSearch" class="search-box" placeholder="Search college, course, stream..." oninput="renderColleges()">
+            <button type="button" id="topTicketAlertBtn" class="live-tkt-pill" onclick="switchView('tickets')" style="display:none;">
+                🔔 <span id="topTicketAlertText">1 Active Ticket Update</span>
+            </button>
+            <a id="topWaLink" href="https://wa.me/918431825871?text=Hello%20Vasista%20Career%20Solutions%2C%20I%20would%20like%20admission%20and%20fee%20guidance." target="_blank" rel="noopener" class="wa-pill">
+                💬 WhatsApp: <span id="topWaText">{{ settings.whatsapp_number or '+91 8431825871' }}</span>
+            </a>
+            <!-- STEALTH ADMIN BUTTON -->
+            <button type="button" id="adminNavBtn" class="admin-stealth-btn admin-stealth-hidden" aria-hidden="true" onclick="handleAdminNavClick()">
+                🛡️ Admin Workspace
+            </button>
+        </div>
+    </header>
+
+    <!-- MAIN SHELL -->
+    <div class="portal-shell">
+        <aside class="side-menu">
+            <div class="menu-label">ACADEMIC STREAMS</div>
+            <button class="menu-btn active" data-view="All" onclick="switchView('All')">🏛️ All Colleges</button>
+            <button class="menu-btn" data-view="Engineering" onclick="switchView('Engineering')">⚙️ Engineering</button>
+            <button class="menu-btn" data-view="Medical" onclick="switchView('Medical')">🩺 Medical &amp; Allied</button>
+            <button class="menu-btn" data-view="Commerce" onclick="switchView('Commerce')">📊 Commerce</button>
+            <button class="menu-btn" data-view="Management" onclick="switchView('Management')">💼 Management</button>
+
+            <div class="menu-label" style="margin-top:18px;">ACTIVE STUDENT DESK</div>
+            <button class="menu-btn" data-view="tickets" onclick="switchView('tickets')">
+                <span>🎫 Office Visit &amp; Tickets</span>
+                <span id="ticketBadge" class="mini-badge">0</span>
+            </button>
+            <button class="menu-btn" data-view="offices" onclick="switchView('offices')">📍 Offices &amp; WhatsApp API</button>
+
+            <div class="office-mini-card">
+                <strong>📍 Jayanagar Office (560011)</strong>
+                <p id="sideJayanagarText">Near Dosa Camp, Jayanagara Metro Station, Bengaluru</p>
+                <strong style="margin-top:8px;display:block;">📍 Sanjay Nagar Office (560094)</strong>
+                <p id="sideSanjaynagarText">80 Feet Road, Sanjay Nagara, Bengaluru</p>
             </div>
+        </aside>
 
-            <div class="side-card">
-              <h3>Budget</h3>
-              <div class="side-list">
-                <button type="button" class="side-btn active" data-budget="0"><span>Any Budget</span></button>
-                <button type="button" class="side-btn" data-budget="1000000"><span>Under ₹10L</span></button>
-                <button type="button" class="side-btn" data-budget="2000000"><span>Under ₹20L</span></button>
-                <button type="button" class="side-btn" data-budget="3000000"><span>Under ₹30L</span></button>
-              </div>
-            </div>
-
-            <div class="side-card">
-              <h3>Colleges</h3>
-              <div class="side-list">
-                {% for col in colleges %}
-                  <button type="button" class="side-btn" data-jump-college="{{ col.id }}">
-                    <span>{{ col.short_name or col.name }}</span>
-                    <span class="side-count">&rarr;</span>
-                  </button>
-                {% endfor %}
-              </div>
-            </div>
-          </aside>
-
-          <div>
-            <div class="filter-bar enter-bar">
-              <input id="collegeSearch" class="search-input" type="search" placeholder="Search by college or branch (e.g., BMSIT, Computer Science, Civil)...">
-              <div class="filter-pills" role="group" aria-label="Filter by stream">
-                <button type="button" class="pill-btn active" data-stream="All">All</button>
-                <button type="button" class="pill-btn" data-stream="Engineering">Engineering</button>
-                <button type="button" class="pill-btn" data-stream="Medical">Medical</button>
-                <button type="button" class="pill-btn" data-stream="Management">Management</button>
-              </div>
-            </div>
-
-            <div class="mobile-budget-bar" role="group" aria-label="Filter by budget">
-              <button type="button" class="pill-btn active" data-budget="0">Any Budget</button>
-              <button type="button" class="pill-btn" data-budget="1000000">Under ₹10L</button>
-              <button type="button" class="pill-btn" data-budget="2000000">Under ₹20L</button>
-              <button type="button" class="pill-btn" data-budget="3000000">Under ₹30L</button>
-            </div>
-
-            <div class="filter-status" id="filterStatus"></div>
-
-            <div class="college-tiles" id="collegeTiles">
-              {% if colleges %}
-                {% for col in colleges %}
-                  {% set fallback_photos = ['/static/images/campus/campus-1.jpg', '/static/images/campus/campus-2.jpg', '/static/images/campus/campus-3.jpg'] %}
-                  {% set raw_img = col.image_url or col.photo %}
-                  {% set col_img = raw_img if (raw_img and not raw_img.endswith('.svg')) else fallback_photos[loop.index0 % 3] %}
-                  {% set visible_courses = col.courses | selectattr("hidden", "ne", true) | list %}
-                  {% set min_pkg = (visible_courses | map(attribute='our_total_package') | select('gt', 0) | min) if visible_courses else 0 %}
-                  <button type="button"
-                          class="college-tile enter-tile"
-                          style="--enter-delay: {{ (0.14 + (loop.index0 * 0.08)) | round(2) }}s;"
-                          data-college-id="{{ col.id }}"
-                          data-college-img="{{ col_img }}"
-                          data-min-pkg="{{ min_pkg | int }}"
-                          data-stream="{{ col.stream | default('Engineering') }}"
-                          data-search="{{ col.name }} {{ col.short_name }} {{ col.location }} {{ visible_courses | map(attribute='name') | join(' ') }}">
-                    <div class="tile-media">
-                      <img src="{{ col_img }}" alt="{{ col.name }} campus" loading="lazy">
+        <main class="main-stage">
+            <!-- VIEW 1: PUBLIC COLLEGES CATALOG -->
+            <section id="catalogView" class="view-pane active">
+                <div class="hero-banner">
+                    <div>
+                        <span class="pill-tag">VASISTA CAREER SOLUTIONS • VERIFIED FEE PACKAGES</span>
+                        <h2 id="viewHeading">{{ settings.hero_title or 'Partner Colleges & Fee Structures' }}</h2>
+                        <p id="viewSubtitle">{{ settings.hero_subtitle or 'Click any institution card to inspect Year-Wise Fees, Regular vs. Our Total Package, Course-Wise Discount %, and interactive Savings Graph.' }}</p>
                     </div>
-                    <div class="tile-body">
-                      <div>
-                        <div class="tile-meta">
-                          <span class="tag">{{ col.stream | default("Engineering") }}</span>
-                          <span>{{ visible_courses | length }} branches</span>
+                    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                        <button type="button" class="primary-btn" onclick="openVisitModal()">🎫 Book Office Visit</button>
+                        <button type="button" class="secondary-btn" onclick="switchView('tickets')">📋 Active Tickets (<span id="heroTicketCount">0</span>)</button>
+                    </div>
+                </div>
+
+                <div id="collegeGrid" class="college-grid"></div>
+            </section>
+
+            <!-- VIEW 2: ENHANCED ACTIVE STUDENT TICKET MODULE -->
+            <section id="ticketsView" class="view-pane">
+                <div class="section-card">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                        <div>
+                            <span class="pill-tag live-pulse-tag">🟢 ACTIVE TICKET MODULE • LIVE ADMIN SYNC</span>
+                            <h2 style="margin-top:6px;">🎫 Office-Visit Appointment &amp; Live Counselor Desk</h2>
                         </div>
-                        <h3 class="tile-title">{{ col.name }}</h3>
-                        <p class="tile-loc">{{ col.location | default("Bengaluru") }}</p>
-                      </div>
-                      <div class="tile-footer">
-                        <span>
-                          {% if min_pkg %}
-                            From ₹{{ "{:,}".format(min_pkg | int) }} pkg
-                          {% else %}
-                            Fee schedule available
-                          {% endif %}
-                        </span>
-                        <span class="tile-cta">View Fee Structure &rarr;</span>
-                      </div>
+                        <button type="button" class="secondary-btn" onclick="refreshMyTickets(true, true)">🔄 Sync Live Updates Now</button>
                     </div>
-                  </button>
-                {% endfor %}
-              {% else %}
-                <div class="panel">No partner colleges are currently published. Check back soon or contact our Bengaluru offices.</div>
-              {% endif %}
+                    <p class="muted" style="margin-top:6px;">Submit your details below to generate an active visit pass. As soon as our counselor assigns your slot or updates your status in the Admin Panel, your ticket updates here and triggers an instant Pop-Up alert.</p>
+
+                    <form id="visitForm" class="form-grid" onsubmit="submitVisitTicket(event)">
+                        <div>
+                            <label>Student Full Name *</label>
+                            <input type="text" id="vName" minlength="2" placeholder="e.g., Rahul Sharma" required>
+                        </div>
+                        <div>
+                            <label>Student Percentage (35% – 100%) *</label>
+                            <input type="number" id="vPct" min="35" max="100" step="0.1" placeholder="e.g., 86.5" required>
+                        </div>
+                        <div>
+                            <label>10-Digit Contact Number *</label>
+                            <input type="tel" id="vPhone" pattern="[6-9][0-9]{9}" maxlength="10" title="Enter a valid 10-digit Indian mobile number" placeholder="e.g., 9876543210" required>
+                        </div>
+                        <div>
+                            <label>Preferred Bengaluru Branch *</label>
+                            <select id="vBranch">
+                                <option value="Jayanagar Metro Station (Near Dosa Camp) — 560011">Jayanagar Metro Station (Near Dosa Camp) — 560011</option>
+                                <option value="80 Feet Road, Sanjay Nagara — 560094">80 Feet Road, Sanjay Nagara — 560094</option>
+                            </select>
+                        </div>
+                        <div style="grid-column: 1 / -1;">
+                            <label>Preferred College / Course</label>
+                            <select id="vInterestSelect"></select>
+                        </div>
+                        <div style="grid-column: 1 / -1; display:flex; gap:10px; flex-wrap:wrap;">
+                            <button type="submit" class="primary-btn">🎫 Generate Active Visit Ticket</button>
+                        </div>
+                    </form>
+                </div>
+
+                <!-- TRACK & LINK EXISTING TICKET BY PHONE OR TICKET ID -->
+                <div class="section-card" style="margin-top:18px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                        <div>
+                            <h3>📋 My Active Visit Tickets &amp; Real-Time Status</h3>
+                            <p class="muted" id="ticketSyncTimestamp">Auto-syncing every 5 seconds with counselor desk...</p>
+                        </div>
+                        <form class="lookup-bar" onsubmit="lookupTicketByInput(event)">
+                            <input type="text" id="tktLookupInput" placeholder="Track by Ticket ID or 10-digit Mobile..." required>
+                            <button type="submit" class="secondary-btn">🔍 Track &amp; Link</button>
+                        </form>
+                    </div>
+                    <div id="myTicketsList" class="tickets-list"></div>
+                </div>
+            </section>
+
+            <!-- VIEW 3: OFFICE ADDRESSES & WHATSAPP API -->
+            <section id="officesView" class="view-pane">
+                <div class="two-col-grid">
+                    <div class="section-card">
+                        <span class="pill-tag">HEAD OFFICE • PIN 560011</span>
+                        <h3>📍 Jayanagar Branch</h3>
+                        <p class="addr-text" id="officeJayAddr">{{ settings.office_jayanagar }}</p>
+                        <p class="muted" id="officeJayHours">Timings: {{ settings.office_jayanagar_hours }}</p>
+                        <button type="button" class="primary-btn" style="margin-top:12px;" onclick="openVisitModal('Jayanagar Metro Station (Near Dosa Camp) — 560011')">Schedule Jayanagar Visit</button>
+                    </div>
+                    <div class="section-card">
+                        <span class="pill-tag">NORTH BENGALURU • PIN 560094</span>
+                        <h3>📍 Sanjay Nagar Branch</h3>
+                        <p class="addr-text" id="officeSanAddr">{{ settings.office_sanjaynagar }}</p>
+                        <p class="muted" id="officeSanHours">Timings: {{ settings.office_sanjaynagar_hours }}</p>
+                        <button type="button" class="primary-btn" style="margin-top:12px;" onclick="openVisitModal('80 Feet Road, Sanjay Nagara — 560094')">Schedule Sanjay Nagar Visit</button>
+                    </div>
+                </div>
+
+                <div class="section-card" style="margin-top:20px;">
+                    <h3>💬 Direct WhatsApp API Desk (<span id="officeWaNum">{{ settings.whatsapp_number }}</span>)</h3>
+                    <p class="muted">Select an inquiry topic radio button below to connect directly to our counselors on WhatsApp:</p>
+                    <div class="radio-group">
+                        <label><input type="radio" name="waTopic" value="B.M.S. College of Engineering (BMSCE) Management Fee Structure" checked> ⚙️ BMSCE Engineering Fee Structure</label>
+                        <label><input type="radio" name="waTopic" value="Engineering Direct Admission & Concession Details"> 🎓 Engineering Concession Details</label>
+                        <label><input type="radio" name="waTopic" value="Book In-Person Counseling at Jayanagar (560011)"> 📍 Visit Jayanagar Office</label>
+                        <label><input type="radio" name="waTopic" value="Book In-Person Counseling at Sanjay Nagar (560094)"> 📍 Visit Sanjay Nagar Office</label>
+                    </div>
+                    <button type="button" class="wa-btn" onclick="launchSelectedWhatsApp()">📲 Connect on WhatsApp Now</button>
+                </div>
+            </section>
+
+            <!-- VIEW 4: MODULAR ADMIN PANEL (7 SEPARATE MODULES) -->
+            <section id="adminView" class="view-pane">
+                <div class="admin-header-bar">
+                    <div>
+                        <span class="pill-tag">VASISTA CAREER SOLUTIONS • MODULAR COMMAND CENTER</span>
+                        <h2>🛡️ Vasista Modular Admin Workspace</h2>
+                        <p id="adminUserBanner" class="muted">Signed in</p>
+                    </div>
+                    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                        <button type="button" class="secondary-btn" onclick="loadAdminDashboard()">🔄 Sync Modules</button>
+                        <button type="button" class="danger-btn" onclick="lockAndHideAdmin()">🔒 Lock &amp; Hide Admin</button>
+                    </div>
+                </div>
+
+                <!-- SEPARATE ADMIN MODULE SWITCHER BAR -->
+                <nav class="admin-module-bar" id="adminModuleTabs">
+                    <button type="button" class="mod-tab active" data-mod="modOverview" onclick="switchAdminModule('modOverview')">📊 1. Overview</button>
+                    <button type="button" class="mod-tab" data-mod="modTickets" id="tabBtnTickets" onclick="switchAdminModule('modTickets')">🎫 2. Ticket Desk <span id="adminOpenTktBadge" class="mini-badge">0</span></button>
+                    <button type="button" class="mod-tab" data-mod="modColleges" id="tabBtnColleges" onclick="switchAdminModule('modColleges')">🏫 3. Colleges &amp; Fees</button>
+                    <button type="button" class="mod-tab" data-mod="modOcr" id="tabBtnOcr" onclick="switchAdminModule('modOcr')">📷 4. OCR Auto-Updater</button>
+                    <button type="button" class="mod-tab" data-mod="modPortalCms" id="tabBtnCms" onclick="switchAdminModule('modPortalCms')">🎨 5. Portal Content &amp; Themes</button>
+                    <button type="button" class="mod-tab" data-mod="modSecurity" id="tabBtnSecurity" onclick="switchAdminModule('modSecurity')">🔐 6. Security &amp; Staff RBAC</button>
+                    <button type="button" class="mod-tab" data-mod="modLogs" id="tabBtnLogs" onclick="switchAdminModule('modLogs')">📜 7. Audit Logs</button>
+                </nav>
+
+                <!-- MODULE 1: COMMAND OVERVIEW & KPI SNAPSHOT -->
+                <div id="modOverview" class="admin-mod-pane active">
+                    <div class="kpi-grid" id="adminKpiGrid"></div>
+                    <div class="section-card" style="margin-top:18px;">
+                        <h3>⚡ Quick Module Launcher &amp; State Backup</h3>
+                        <p class="muted" style="margin:6px 0 14px;">Jump directly into any operational module or download a complete JSON backup of colleges, fees, tickets, and employee configurations.</p>
+                        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                            <button type="button" class="primary-btn" onclick="switchAdminModule('modTickets')">🎫 Manage Student Tickets</button>
+                            <button type="button" class="secondary-btn" onclick="switchAdminModule('modColleges')">🏫 Edit Colleges &amp; Packages</button>
+                            <button type="button" class="secondary-btn" onclick="switchAdminModule('modPortalCms')">🎨 Edit Portal Text &amp; Offices</button>
+                            <button type="button" class="secondary-btn" onclick="switchAdminModule('modSecurity')">🔐 Manage Employee Roles &amp; Security</button>
+                            <button type="button" class="secondary-btn" id="btnExportBackup" onclick="downloadPortalBackup()">💾 Download JSON Backup</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- MODULE 2: TICKET DESK & VISIT SCHEDULER -->
+                <div id="modTickets" class="admin-mod-pane">
+                    <div class="section-card">
+                        <div>
+                            <h3>🎫 Ticket System Integration &amp; Counselor Scheduler</h3>
+                            <p class="muted">Any status change, counselor assignment, slot timing, or reply saved here reflects immediately on the User Dashboard and triggers a live Pop-Up alert on the student's screen.</p>
+                        </div>
+
+                        <div class="form-grid" style="margin-top:14px;">
+                            <div>
+                                <label>Filter by Status</label>
+                                <select id="tktFilterStatus" onchange="renderAdminTickets()">
+                                    <option value="ALL">All Statuses</option>
+                                    <option value="Open">Open (Needs Reply)</option>
+                                    <option value="Replied">Replied (Pop-Up Sent)</option>
+                                    <option value="Completed">Completed Visit</option>
+                                    <option value="Cancelled">Cancelled</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label>Filter by Bengaluru Branch</label>
+                                <select id="tktFilterBranch" onchange="renderAdminTickets()">
+                                    <option value="ALL">All Branches</option>
+                                    <option value="Jayanagar">Jayanagar (560011)</option>
+                                    <option value="Sanjay">Sanjay Nagar (560094)</option>
+                                </select>
+                            </div>
+                            <div style="grid-column: 1 / -1;">
+                                <label>Search Ticket ID, Student Name, or Mobile</label>
+                                <input type="text" id="tktFilterSearch" placeholder="e.g., TKT-2026-1001 or Rahul..." oninput="renderAdminTickets()">
+                            </div>
+                        </div>
+
+                        <div id="adminTicketsList" style="margin-top:14px;"></div>
+                    </div>
+                </div>
+
+                <!-- MODULE 3: COLLEGES, COURSES & FEE PACKAGES STUDIO -->
+                <div id="modColleges" class="admin-mod-pane">
+                    <div class="section-card" id="adminCollegeFormSection">
+                        <h3 id="collegeFormTitle">➕ Add / Edit Institution &amp; Photo</h3>
+                        <form id="adminCollegeForm" class="form-grid" onsubmit="saveCollegeForm(event)">
+                            <input type="hidden" id="editColId">
+                            <div>
+                                <label>College Name *</label>
+                                <input type="text" id="colName" required placeholder="e.g., B.M.S. College of Engineering (BMSCE)">
+                            </div>
+                            <div>
+                                <label>Academic Stream *</label>
+                                <select id="colStream">
+                                    <option value="Engineering">Engineering</option>
+                                    <option value="Medical">Medical</option>
+                                    <option value="Commerce">Commerce</option>
+                                    <option value="Management">Management</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label>Campus Location *</label>
+                                <input type="text" id="colLocation" required placeholder="e.g., Bull Temple Road, Bengaluru">
+                            </div>
+                            <div>
+                                <label>Accreditation / Rankings</label>
+                                <input type="text" id="colAccred" placeholder="e.g., NAAC A++ | NBA | Autonomous">
+                            </div>
+                            <div style="grid-column: 1 / -1;">
+                                <label>Institutional Highlights</label>
+                                <input type="text" id="colDetails" placeholder="Placement highlights & admission notes">
+                            </div>
+                            <div>
+                                <label>Upload Custom Campus Photo (File)</label>
+                                <input type="file" id="colPhotoFile" accept="image/*" onchange="handlePhotoUpload(event)">
+                            </div>
+                            <div>
+                                <label>Or Paste Direct Image URL</label>
+                                <input type="url" id="colPhotoUrl" placeholder="https://...">
+                            </div>
+                            <div>
+                                <label>User Dashboard Visibility</label>
+                                <select id="colVisible">
+                                    <option value="true">Shown on User Portal</option>
+                                    <option value="false">Hidden from User Portal</option>
+                                </select>
+                            </div>
+                            <div style="display:flex; align-items:flex-end; gap:10px;">
+                                <button type="submit" class="primary-btn">💾 Save Institution</button>
+                                <button type="button" class="secondary-btn" onclick="resetCollegeForm()">Clear</button>
+                            </div>
+                        </form>
+                    </div>
+
+                    <div class="section-card" style="margin-top:18px;">
+                        <h3>📋 Manage Institutions, Visibility &amp; 5-Column Course Packages</h3>
+                        <div id="adminCollegesList"></div>
+                    </div>
+                </div>
+
+                <!-- MODULE 4: OCR FEE SHEET AUTO-UPDATER -->
+                <div id="modOcr" class="admin-mod-pane">
+                    <div class="section-card">
+                        <h3>📷 OCR Fee Structure Image Auto-Updater</h3>
+                        <p class="muted">Upload a fee sheet image or paste lines (`Course Name | Year-Wise Fee | Posted Package | Our Package`) to auto-calculate discounts and update the live portal.</p>
+                        <div class="form-grid">
+                            <div>
+                                <label>Target College</label>
+                                <select id="ocrCollegeSelect"></select>
+                            </div>
+                            <div>
+                                <label>Default Discount % (if only posted price is detected)</label>
+                                <input type="number" id="ocrDefaultDisc" value="15" min="0" max="80">
+                            </div>
+                            <div style="grid-column: 1 / -1;">
+                                <label>Upload Fee Structure Image (PNG/JPG)</label>
+                                <input type="file" id="ocrImageInput" accept="image/*" onchange="runOcrImageScan(event)">
+                                <small id="ocrStatus" class="muted">Ready for image scan.</small>
+                            </div>
+                            <div style="grid-column: 1 / -1;">
+                                <label>Extracted / Editable Fee Lines</label>
+                                <textarea id="ocrTextArea" rows="5" placeholder="B.E. Data Science | 220000 | 1050000 | 890000"></textarea>
+                            </div>
+                            <div style="grid-column: 1 / -1;">
+                                <button type="button" class="primary-btn" onclick="importOcrCourses()">⚡ Auto-Update Website Courses</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- MODULE 5: PORTAL CONTENT, OFFICES & THEME STUDIO -->
+                <div id="modPortalCms" class="admin-mod-pane">
+                    <div class="section-card">
+                        <h3>🎨 Visual Theme Switcher</h3>
+                        <div class="theme-pills">
+                            <button type="button" class="theme-btn" onclick="savePortalTheme('premium')">💎 Premium Royal (Default)</button>
+                            <button type="button" class="theme-btn" onclick="savePortalTheme('luxury')">👑 Luxury Gold</button>
+                            <button type="button" class="theme-btn" onclick="savePortalTheme('cool')">❄️ Cool Cyan</button>
+                            <button type="button" class="theme-btn" onclick="savePortalTheme('normal')">☀️ Normal Clean</button>
+                        </div>
+                    </div>
+
+                    <div class="section-card" style="margin-top:18px;">
+                        <h3>✏️ Edit Website Text, Office Addresses &amp; WhatsApp Desk</h3>
+                        <form class="form-grid" onsubmit="savePortalContentSettings(event)">
+                            <div>
+                                <label>Consultancy Brand Name</label>
+                                <input type="text" id="cmsBrandName" required>
+                            </div>
+                            <div>
+                                <label>Header Tagline</label>
+                                <input type="text" id="cmsTagline" required>
+                            </div>
+                            <div>
+                                <label>Dashboard Hero Title</label>
+                                <input type="text" id="cmsHeroTitle" required>
+                            </div>
+                            <div>
+                                <label>WhatsApp Desk Number</label>
+                                <input type="text" id="cmsWhatsapp" required>
+                            </div>
+                            <div style="grid-column: 1 / -1;">
+                                <label>Dashboard Hero Subtitle</label>
+                                <input type="text" id="cmsHeroSub" required>
+                            </div>
+                            <div>
+                                <label>Jayanagar Branch Address (560011)</label>
+                                <input type="text" id="cmsJayAddr" required>
+                            </div>
+                            <div>
+                                <label>Jayanagar Working Hours</label>
+                                <input type="text" id="cmsJayHours" required>
+                            </div>
+                            <div>
+                                <label>Sanjay Nagar Branch Address (560094)</label>
+                                <input type="text" id="cmsSanAddr" required>
+                            </div>
+                            <div>
+                                <label>Sanjay Nagar Working Hours</label>
+                                <input type="text" id="cmsSanHours" required>
+                            </div>
+                            <div style="grid-column: 1 / -1;">
+                                <button type="submit" class="primary-btn">💾 Publish Portal Content Live</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+
+                <!-- MODULE 6: DATA SECURITY, EMPLOYEE ROLES & STAFF ACCESS -->
+                <div id="modSecurity" class="admin-mod-pane">
+                    <div class="section-card">
+                        <h3>🛡️ Data Security Hardening &amp; Session Governance</h3>
+                        <form class="form-grid" onsubmit="saveSecuritySettings(event)">
+                            <div>
+                                <label>Student Phone PII Masking for Staff</label>
+                                <select id="secMaskPii">
+                                    <option value="false">Disabled (Counselors see full 10-digit mobile)</option>
+                                    <option value="true">Enabled (Mask mobile as +91 98****3210 for Staff)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label>Admin/Staff Session Timeout (Hours)</label>
+                                <input type="number" id="secSessionHours" min="1" max="72" value="12">
+                            </div>
+                            <div>
+                                <label>Rotate Master Admin Password (Optional)</label>
+                                <input type="password" id="secNewMasterPass" placeholder="Leave blank to keep current password" autocomplete="new-password">
+                            </div>
+                            <div style="display:flex; align-items:flex-end; gap:10px; flex-wrap:wrap;">
+                                <button type="submit" class="primary-btn">🔐 Save Security Policy</button>
+                                <button type="button" class="danger-btn" onclick="revokeAllSessions()">🚨 Revoke All Active Logins</button>
+                            </div>
+                        </form>
+                    </div>
+
+                    <div class="two-col-grid" style="margin-top:18px;">
+                        <div class="section-card">
+                            <h3>🧩 Granular Role Permissions (RBAC)</h3>
+                            <div style="display:flex; gap:8px; margin-top:10px;">
+                                <select id="roleSelect" style="flex:1;" onchange="populateRoleCheckboxes()"></select>
+                                <button type="button" class="secondary-btn" onclick="promptNewRole()">➕ New Role</button>
+                            </div>
+                            <div id="rolePermsGrid" class="perms-grid"></div>
+                            <button type="button" class="primary-btn" style="margin-top:12px;" onclick="saveRolePermissions()">💾 Save Role Permissions</button>
+                        </div>
+
+                        <div class="section-card">
+                            <h3>👥 Hire / Add Employee Account</h3>
+                            <form onsubmit="hireStaffMember(event)" class="stack-form">
+                                <input type="text" id="staffFullName" placeholder="Employee Full Name *" required>
+                                <input type="text" id="staffUsername" placeholder="Login Username *" required>
+                                <input type="password" id="staffPassword" placeholder="Initial Password *" autocomplete="new-password" required>
+                                <div class="form-grid" style="margin-top:0;">
+                                    <select id="staffRoleSelect"></select>
+                                    <select id="staffBranchSelect">
+                                        <option value="All Branches">All Branches</option>
+                                        <option value="Jayanagar (560011)">Jayanagar (560011)</option>
+                                        <option value="Sanjay Nagar (560094)">Sanjay Nagar (560094)</option>
+                                    </select>
+                                </div>
+                                <button type="submit" class="primary-btn">➕ Create Employee Login</button>
+                            </form>
+                        </div>
+                    </div>
+
+                    <div class="section-card" style="margin-top:18px;">
+                        <h3>📋 Active Employees &amp; Access Control</h3>
+                        <div class="table-scroll">
+                            <table class="fee-table">
+                                <thead>
+                                    <tr>
+                                        <th>Employee Name</th>
+                                        <th>Username</th>
+                                        <th>Role</th>
+                                        <th>Branch</th>
+                                        <th>Status</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="staffTableBody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- MODULE 7: SECURITY AUDIT TRAIL -->
+                <div id="modLogs" class="admin-mod-pane">
+                    <div class="section-card">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                            <div>
+                                <h3>📜 Security Audit Trail &amp; Modifications Log</h3>
+                                <p class="muted">Immutable record of logins, ticket updates, fee modifications, and RBAC changes.</p>
+                            </div>
+                            <button type="button" class="danger-btn" id="btnClearLogs" onclick="clearAuditLogs()">🗑️ Clear History</button>
+                        </div>
+                        <div class="table-scroll" style="max-height:420px; overflow:auto;">
+                            <table class="fee-table">
+                                <thead>
+                                    <tr><th>Timestamp</th><th>Actor</th><th>Role</th><th>Action</th><th>Details</th></tr>
+                                </thead>
+                                <tbody id="adminLogsBody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <!-- MODAL 1: COLLEGE 5-COLUMN FEE STRUCTURE & DISCOUNT GRAPH -->
+    <div id="collegeModal" class="modal-backdrop">
+        <div class="modal-card large-modal">
+            <button type="button" class="modal-close" onclick="closeModal('collegeModal')">✕</button>
+            <div id="collegeModalHeader"></div>
+            <div class="table-scroll">
+                <table class="fee-table">
+                    <thead>
+                        <tr>
+                            <th>Course Name</th>
+                            <th>Year-Wise Fee</th>
+                            <th>Total Package</th>
+                            <th>Our Total Package</th>
+                            <th>Discount %</th>
+                            <th>Discount Amount</th>
+                            <th>WhatsApp API</th>
+                        </tr>
+                    </thead>
+                    <tbody id="collegeFeeBody"></tbody>
+                </table>
             </div>
-
-            <div id="emptySearch" class="empty-search">
-              No colleges or branches matched your filter. Try clearing the search box or setting Budget to <strong>Any Budget</strong>.
+            <div class="chart-wrap">
+                <canvas id="discountChart" height="110"></canvas>
             </div>
-          </div>
         </div>
-      </div>
-    </section>
+    </div>
 
-    <section class="section pattern-hatch" id="visit" style="border-top:1px solid var(--border);">
-      <div class="container">
-        <div class="section-header">
-          <div>
-            <h2>Book an <span class="accent-word">Office</span> Visit &amp; Track Your Ticket</h2>
-            <p>Receive an instant Ticket ID and 4-digit private PIN for your counseling appointment.</p>
-          </div>
-        </div>
-
-        <div class="two-col">
-          <div class="panel reveal">
-            <h3>Request a Counseling Slot</h3>
-            <p class="panel-sub">Free in-person fee &amp; seat availability review at our Bengaluru desks.</p>
-
-            <form id="visitForm">
-              <div class="form-grid">
-                <div class="form-field full">
-                  <label for="visitName">Student Full Name</label>
-                  <input id="visitName" type="text" required minlength="2" placeholder="Enter student's full name">
-                </div>
-                <div class="form-field">
-                  <label for="visitPct">12th / PUC Percentage (%)</label>
-                  <input id="visitPct" type="number" step="0.1" min="35" max="100" required placeholder="e.g. 84.5">
-                </div>
-                <div class="form-field">
-                  <label for="visitPhone">10-Digit Mobile Number</label>
-                  <input id="visitPhone" type="tel" required pattern="[6-9][0-9]{9}" maxlength="10" placeholder="e.g. 9876543210">
-                </div>
-                <div class="form-field full">
-                  <label for="visitBranch">Preferred Bengaluru Office</label>
-                  <select id="visitBranch">
+    <!-- MODAL 2: STUDENT OFFICE-VISIT POP-UP -->
+    <div id="visitModal" class="modal-backdrop">
+        <div class="modal-card">
+            <button type="button" class="modal-close" onclick="closeModal('visitModal')">✕</button>
+            <h3>🎫 Book Bengaluru Office Visit</h3>
+            <p class="muted">Enter minimal details to generate your active Visit Ticket and receive live counselor updates via pop-up.</p>
+            <form class="stack-form" onsubmit="submitModalVisit(event)">
+                <input type="text" id="mVisitName" minlength="2" placeholder="Student Full Name *" required>
+                <input type="number" id="mVisitPct" min="35" max="100" step="0.1" placeholder="Student Percentage (35–100) *" required>
+                <input type="tel" id="mVisitPhone" pattern="[6-9][0-9]{9}" maxlength="10" placeholder="10-Digit Contact Number *" required>
+                <select id="mVisitBranch">
                     <option value="Jayanagar Metro Station (Near Dosa Camp) — 560011">Jayanagar Metro Station (Near Dosa Camp) — 560011</option>
-                    <option value="Sanjay Nagar (80 Feet Road, RMV 2nd Stage) — 560094">Sanjay Nagar (80 Feet Road, RMV 2nd Stage) — 560094</option>
-                  </select>
-                </div>
-                <div class="form-field full">
-                  <label for="visitInterest">College / Branch of Interest</label>
-                  <input id="visitInterest" type="text" placeholder="e.g. BMSIT — Computer Science &amp; Engineering">
-                </div>
-                <div class="form-field full">
-                  <button type="submit" class="btn btn-primary" style="width:100%;">Generate Private Visit Ticket</button>
-                </div>
-              </div>
-              <div id="visitMsg" class="alert" role="status"></div>
+                    <option value="80 Feet Road, Sanjay Nagara — 560094">80 Feet Road, Sanjay Nagara — 560094</option>
+                </select>
+                <button type="submit" class="primary-btn">Continue &amp; Generate Ticket</button>
             </form>
-          </div>
+        </div>
+    </div>
 
-          <div class="panel reveal">
-            <h3>Check Your Ticket Status</h3>
-            <p class="panel-sub">Active session tickets load automatically, or enter your Ticket ID and 4-digit PIN.</p>
+    <!-- MODAL 3: REAL-TIME COUNSELOR UPDATE & DIGITAL VISIT PASS POP-UP -->
+    <div id="replyPopupModal" class="modal-backdrop">
+        <div class="modal-card" style="max-width:540px; border-color: var(--accent-2);">
+            <button type="button" class="modal-close" onclick="closeModal('replyPopupModal')">✕</button>
+            <span class="pill-tag" id="replyPopupBadge">LIVE COUNSELOR UPDATE</span>
+            <h3 style="margin-top:8px;" id="replyPopupTitle">🎉 Office Visit Ticket Updated!</h3>
+            <div id="replyPopupBody" class="visit-pass-box" style="margin:14px 0;"></div>
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                <a id="replyPopupWaBtn" href="https://wa.me/918431825871" target="_blank" rel="noopener" class="wa-btn">💬 Confirm via WhatsApp</a>
+                <button type="button" class="primary-btn" onclick="closeModal('replyPopupModal'); switchView('tickets');">📋 Open Ticket Module</button>
+                <button type="button" class="secondary-btn" onclick="closeModal('replyPopupModal')">Close</button>
+            </div>
+        </div>
+    </div>
 
-            <form id="lookupForm">
-              <div class="form-grid">
-                <div class="form-field">
-                  <label for="lookupId">Ticket ID</label>
-                  <input id="lookupId" type="text" required placeholder="TKT-2026-1001">
-                </div>
-                <div class="form-field">
-                  <label for="lookupPin">4-Digit PIN</label>
-                  <input id="lookupPin" type="password" inputmode="numeric" maxlength="4" required placeholder="••••">
-                </div>
-                <div class="form-field full">
-                  <button type="submit" class="btn btn-outline" style="width:100%;">View Ticket Updates</button>
-                </div>
-              </div>
+    <!-- MODAL 4: STEALTH ADMIN LOGIN POP-UP -->
+    <div id="adminLoginModal" class="modal-backdrop">
+        <div class="modal-card">
+            <button type="button" class="modal-close" onclick="closeModal('adminLoginModal')">✕</button>
+            <span class="pill-tag">VASISTA CAREER SOLUTIONS • ADMIN ACCESS</span>
+            <h3 style="margin-top:8px;">🛡️ Vasista Admin / Staff Sign-In</h3>
+            <p id="adminLoginError" style="color:#f87171; font-size:0.84rem; margin-top:6px; display:none;"></p>
+            <form class="stack-form" style="margin-top:12px;" onsubmit="submitAdminLogin(event)">
+                <label style="font-size:0.78rem; color:var(--muted);">Username (default: superadmin)</label>
+                <input type="text" id="adminUserInp" name="vasista_staff_user" value="superadmin" placeholder="superadmin" autocomplete="off">
+                <label style="font-size:0.78rem; color:var(--muted);">Password *</label>
+                <input type="password" id="adminPassInp" name="vasista_staff_pass" placeholder="Enter Admin Password *" autocomplete="new-password" required>
+                <button type="submit" class="primary-btn">Unlock Admin Workspace</button>
             </form>
-
-            <div id="ticketResults"></div>
-          </div>
         </div>
-      </div>
-    </section>
-
-    <section class="section" id="offices" style="padding-top:0;">
-      <div class="container">
-        <div class="section-header">
-          <div>
-            <h2>Bengaluru <span class="accent-word">Counseling</span> Offices</h2>
-            <p>Walk in during office hours or confirm your slot on WhatsApp first.</p>
-          </div>
-        </div>
-
-        <div class="two-col">
-          <div class="office-card reveal">
-            <h3>Jayanagar Branch</h3>
-            <p>{{ settings.office_jayanagar | default("Near Dosa Camp, Jayanagara Metro Station, 4th Block, Jayanagar, Bengaluru — 560011") }}</p>
-            <p><strong>Hours:</strong> {{ settings.office_jayanagar_hours | default("Monday – Saturday, 9:30 AM to 7:00 PM") }}</p>
-          </div>
-
-          <div class="office-card reveal">
-            <h3>Sanjay Nagar Branch</h3>
-            <p>{{ settings.office_sanjaynagar | default("80 Feet Road, Sanjay Nagara, RMV 2nd Stage, Bengaluru — 560094") }}</p>
-            <p><strong>Hours:</strong> {{ settings.office_sanjaynagar_hours | default("Monday – Saturday, 9:30 AM to 7:00 PM") }}</p>
-          </div>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <footer class="site-footer">
-    <div class="container footer-inner">
-      <span>&copy; 2026 {{ settings.consultancy_name | default("Vasista Career Solutions") }}. Fees are subject to official institution &amp; quota updates.</span>
-      <a href="/vault-manager">Staff &amp; Vault Portal</a>
     </div>
-  </footer>
 
-  <!-- College Details Modal (opens when a tile is clicked) -->
-  <div id="collegeModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalCollegeName">
-    <div class="modal-dialog">
-      <div class="modal-header">
-        <div>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <span class="tag" id="modalStreamTag">Engineering</span>
-            <span id="modalYearTag" style="font-size:0.78rem;color:var(--ink-muted);font-weight:600;"></span>
-            <span id="modalRatingTag" style="font-size:0.78rem;color:var(--accent);font-weight:700;"></span>
-          </div>
-          <h3 id="modalCollegeName" style="margin-top:6px;">College Name</h3>
+    <!-- BOTTOM-RIGHT ENHANCED AI CHATBOT WIDGET -->
+    <div id="vasistaChatWidget" class="vasista-chat-widget">
+        <div id="vasistaChatBox" class="vasista-chat-box">
+            <div class="vasista-chat-header">
+                <div>
+                    <strong>🎓 Vasista AI Admission Copilot</strong>
+                    <small>Menu-Synced • Live Fees, Discounts &amp; Visit Tickets</small>
+                </div>
+                <button type="button" onclick="toggleVasistaChat(false)" aria-label="Close Chat">✕</button>
+            </div>
+
+            <div id="vasistaChatMessages" class="vasista-chat-messages">
+                <div class="chat-msg bot">
+                    👋 Hello! I'm the <strong>Vasista Career Solutions</strong> AI Assistant. Ask me about <strong>B.M.S. College of Engineering (BMSCE)</strong> fees, discounts by your %, or book an office visit!
+                    <div class="chat-action-row">
+                        <button type="button" class="chat-act-btn" onclick="executeChatAction({type:'menu', view:'Engineering'})">⚙️ Engineering</button>
+                        <button type="button" class="chat-act-btn" onclick="executeChatAction({type:'college_modal', college_id:'col-bmsce'})">📊 BMSCE Fees</button>
+                        <button type="button" class="chat-act-btn" onclick="executeChatAction({type:'ticket_modal'})">🎫 Book Visit</button>
+                    </div>
+                </div>
+            </div>
+
+            <div id="vasistaChatChips" class="vasista-chat-chips">
+                <button type="button" onclick="sendQuickChat('BMSCE CSE & AI fees')">⚙️ BMSCE CSE Fees</button>
+                <button type="button" onclick="sendQuickChat('Engineering fees under 9 lakh')">💰 Engg &lt; 9L</button>
+                <button type="button" onclick="sendQuickChat('Office address & timings')">📍 Bangalore Offices</button>
+            </div>
+
+            <form id="vasistaChatForm" class="vasista-chat-form" onsubmit="submitVasistaChat(event)">
+                <input type="text" id="vasistaChatInput" placeholder="Ask BMSCE, budget, % or ticket..." autocomplete="off" required>
+                <button type="submit">➤</button>
+            </form>
         </div>
-        <button type="button" id="modalCloseBtn" class="btn btn-outline btn-sm">Close</button>
-      </div>
-      <div class="modal-content">
-        <div class="modal-hero-row">
-          <div class="modal-photo">
-            <img id="modalCollegeImg" src="" alt="Campus">
-          </div>
-          <div>
-            <p id="modalLocation" style="margin:0 0 6px;font-weight:600;color:var(--ink);"></p>
-            <p id="modalAccreditation" style="margin:0 0 6px;font-size:0.86rem;color:var(--ink-muted);"></p>
-            <p id="modalPlacement" style="margin:0 0 8px;font-size:0.86rem;color:var(--green);font-weight:600;"></p>
-            <p id="modalDesc" style="margin:0;font-size:0.94rem;color:var(--ink-muted);"></p>
-          </div>
-        </div>
 
-        <div class="table-wrap">
-          <table class="fee-table">
-            <thead>
-              <tr>
-                <th>Branch / Course</th>
-                <th>Quota &amp; Eligibility</th>
-                <th>Duration</th>
-                <th class="num">College Annual</th>
-                <th class="num">Vasista Annual</th>
-                <th class="num">College Package</th>
-                <th class="num">Vasista Package</th>
-                <th class="num">Savings</th>
-              </tr>
-            </thead>
-            <tbody id="modalFeeBody"></tbody>
-          </table>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button type="button" id="modalBookBtn" class="btn btn-primary">Book Office Visit for This College</button>
-        <button type="button" id="modalCloseBtn2" class="btn btn-outline">Close</button>
-      </div>
+        <button type="button" id="vasistaChatLauncher" class="vasista-chat-launcher" onclick="toggleVasistaChat()" title="Vasista AI Career Assistant">
+            🤖 <span>AI Help</span>
+        </button>
     </div>
-  </div>
 
-  <button type="button" id="chatToggle" class="btn btn-primary chat-fab">Ask a Question</button>
-
-  <div id="chatDrawer" class="chat-drawer" role="dialog" aria-label="Admissions assistant">
-    <div class="chat-head">
-      <strong style="font-size:0.92rem;">Admissions Desk Helper</strong>
-      <button type="button" id="chatClose" class="btn btn-outline btn-sm" style="color:#fff;border-color:rgba(255,255,255,0.4);padding:4px 10px;">Close</button>
-    </div>
-    <div id="chatBody" class="chat-body">
-      <div class="chat-msg bot">Ask about listed college fees, budget options (e.g., "under 10 lakh"), or Bengaluru office timings.</div>
-    </div>
-    <form id="chatForm" class="chat-foot">
-      <input id="chatInput" type="text" placeholder="Type your question..." autocomplete="off">
-      <button type="submit" class="btn btn-primary btn-sm">Send</button>
-    </form>
-  </div>
-
-  <script id="collegesData" type="application/json">{{ colleges | tojson }}</script>
-  <script src="/static/js/portal.js"></script>
+    <script id="initial-portal-data" type="application/json">{{ {"settings": settings, "colleges": colleges} | tojson }}</script>
+    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
 </body>
 </html>

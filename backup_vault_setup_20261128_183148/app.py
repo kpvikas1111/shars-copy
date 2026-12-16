@@ -1,0 +1,1667 @@
+import difflib
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import threading
+import time
+import webbrowser
+from datetime import datetime
+from urllib.parse import quote
+from flask import Flask, jsonify, render_template, request
+
+app = Flask(__name__)
+SECRET_KEY = os.environ.get("VASISTA_SECRET", "vasista-career-solutions-hmac-2026")
+DEFAULT_MASTER_PASS = os.environ.get("VASISTA_ADMIN_PASS", "vasista2026")
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+SEED_DB_PATH = os.path.join(BASE_DIR, "data", "portal_state.json")
+RUNTIME_DB_PATH = "/tmp/vasista_portal_state.json" if os.environ.get("VERCEL") else SEED_DB_PATH
+
+ALL_PERMISSION_KEYS = [
+    "view_tickets",
+    "reply_tickets",
+    "edit_colleges",
+    "delete_colleges",
+    "edit_prices",
+    "use_ocr",
+    "edit_settings",
+    "view_logs",
+    "manage_roles"
+]
+
+
+def now_str():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def mask_phone(phone: str) -> str:
+    digits = re.sub(r"\D", "", str(phone or ""))
+    if len(digits) >= 10:
+        last10 = digits[-10:]
+        return f"+91 {last10[:2]}****{last10[-4:]}"
+    return "Hidden"
+
+
+def compute_course_metrics(course: dict) -> dict:
+    yr_fee = max(0, int(float(course.get("year_wise_fee", 0) or 0)))
+    reg_pkg = max(0, int(float(course.get("total_package", 0) or 0)))
+    our_pkg = max(0, int(float(course.get("our_total_package", 0) or 0)))
+    if reg_pkg < our_pkg:
+        reg_pkg = our_pkg
+    disc_amt = max(0, reg_pkg - our_pkg)
+    disc_pct = round((disc_amt / reg_pkg) * 100, 1) if reg_pkg > 0 else 0.0
+    return {
+        "id": course.get("id") or f"crs-{secrets.token_hex(3)}",
+        "name": str(course.get("name", "Course")).strip(),
+        "duration": str(course.get("duration", "4 Years")).strip(),
+        "year_wise_fee": yr_fee,
+        "total_package": reg_pkg,
+        "our_total_package": our_pkg,
+        "discount_pct": disc_pct,
+        "discount_amount": disc_amt
+    }
+
+
+def default_roles_and_staff():
+    roles = {
+        "Super Admin": {k: True for k in ALL_PERMISSION_KEYS},
+        "Admissions Counselor": {
+            "view_tickets": True,
+            "reply_tickets": True,
+            "edit_colleges": False,
+            "delete_colleges": False,
+            "edit_prices": False,
+            "use_ocr": False,
+            "edit_settings": False,
+            "view_logs": False,
+            "manage_roles": False
+        },
+        "Catalog & Fee Manager": {
+            "view_tickets": False,
+            "reply_tickets": False,
+            "edit_colleges": True,
+            "delete_colleges": False,
+            "edit_prices": True,
+            "use_ocr": True,
+            "edit_settings": False,
+            "view_logs": False,
+            "manage_roles": False
+        }
+    }
+    staff = [
+        {
+            "username": "superadmin",
+            "password": DEFAULT_MASTER_PASS,
+            "full_name": "Director — Vasista Career Solutions",
+            "role": "Super Admin",
+            "branch": "All Branches",
+            "active": True
+        }
+    ]
+    return roles, staff
+
+
+def build_bms_college() -> dict:
+    return {
+        "id": "col-bmsce",
+        "name": "B.M.S. College of Engineering (BMSCE)",
+        "stream": "Engineering",
+        "location": "Bull Temple Road, Basavanagudi (Near Jayanagar Metro), Bengaluru — 560019",
+        "accreditation": "NAAC A++ (3.83 CGPA) | NBA Accredited | Autonomous | VTU Affiliated (Est. 1946)",
+        "details": "Autonomous premier engineering institution centrally located near Jayanagar & Basavanagudi. 96%+ CSE/ISE placement track record with 350+ recruiters including Microsoft, Amazon, Goldman Sachs & Cisco. Direct Management & Merit Quota assistance available.",
+        "photo": "https://images.unsplash.com/photo-1541339907198-e08756dedf3f?auto=format&fit=crop&w=900&q=80",
+        "visible": True,
+        "courses": [
+            compute_course_metrics({"id": "c-bms-1", "name": "B.E. Computer Science & Engineering (CSE)", "duration": "4 Years", "year_wise_fee": 245000, "total_package": 1180000, "our_total_package": 980000}),
+            compute_course_metrics({"id": "c-bms-2", "name": "B.E. Artificial Intelligence & Machine Learning (AI & ML)", "duration": "4 Years", "year_wise_fee": 235000, "total_package": 1120000, "our_total_package": 930000}),
+            compute_course_metrics({"id": "c-bms-3", "name": "B.E. Information Science & Engineering (ISE)", "duration": "4 Years", "year_wise_fee": 215000, "total_package": 1040000, "our_total_package": 860000}),
+            compute_course_metrics({"id": "c-bms-4", "name": "B.E. Electronics & Communication Engineering (ECE)", "duration": "4 Years", "year_wise_fee": 185000, "total_package": 890000, "our_total_package": 740000}),
+            compute_course_metrics({"id": "c-bms-5", "name": "B.E. Mechanical & Aerospace Engineering", "duration": "4 Years", "year_wise_fee": 145000, "total_package": 720000, "our_total_package": 580000})
+        ]
+    }
+
+
+def default_state() -> dict:
+    roles, staff = default_roles_and_staff()
+    colleges = [
+        build_bms_college(),
+        {
+            "id": "col-rvce",
+            "name": "R.V. College of Engineering (RVCE)",
+            "stream": "Engineering",
+            "location": "Mysore Road, Bengaluru",
+            "accreditation": "NAAC A+ | Autonomous | VTU Affiliated",
+            "details": "Premier autonomous engineering institution in Bengaluru with industry-sponsored R&D labs.",
+            "photo": "https://images.unsplash.com/photo-1562774053-701939374585?auto=format&fit=crop&w=900&q=80",
+            "visible": False,
+            "courses": [
+                compute_course_metrics({"id": "c-rv-1", "name": "B.E. Computer Science & Engineering", "duration": "4 Years", "year_wise_fee": 275000, "total_package": 1350000, "our_total_package": 1100000})
+            ]
+        },
+        {
+            "id": "col-kims",
+            "name": "Kempegowda Institute of Medical Sciences (KIMS)",
+            "stream": "Medical",
+            "location": "Banashankari 2nd Stage, Bengaluru",
+            "accreditation": "NMC Approved | RGUHS Affiliated",
+            "details": "Renowned medical college and teaching hospital offering comprehensive clinical exposure.",
+            "photo": "https://images.unsplash.com/photo-1519494026892-80bbd2d6fd0d?auto=format&fit=crop&w=900&q=80",
+            "visible": False,
+            "courses": [
+                compute_course_metrics({"id": "c-kims-1", "name": "MBBS (Bachelor of Medicine & Surgery)", "duration": "5.5 Years", "year_wise_fee": 1150000, "total_package": 6200000, "our_total_package": 5450000})
+            ]
+        }
+    ]
+
+    return {
+        "settings": {
+            "consultancy_name": "Vasista Career Solutions",
+            "tagline": "Direct Management Quota & Merit Fee Consultancy — Bengaluru",
+            "hero_title": "Partner Colleges & Fee Structures",
+            "hero_subtitle": "Click any institution card to inspect Year-Wise Fees, Regular vs. Our Total Package, Course-Wise Discount %, and interactive Savings Graph.",
+            "theme": "premium",
+            "whatsapp_number": "+91 8431825871",
+            "office_jayanagar": "Near Dosa Camp, Jayanagara Metro Station, 4th Block, Jayanagar, Bengaluru, Karnataka — 560011",
+            "office_jayanagar_hours": "Monday – Saturday, 9:30 AM to 7:00 PM",
+            "office_sanjaynagar": "80 Feet Road, Sanjay Nagara, RMV 2nd Stage, Bengaluru, Karnataka — 560094",
+            "office_sanjaynagar_hours": "Monday – Saturday, 9:30 AM to 7:00 PM",
+            "mask_student_pii": False,
+            "session_hours": 12,
+            "token_version": 1,
+            "master_password": DEFAULT_MASTER_PASS
+        },
+        "colleges": colleges,
+        "roles": roles,
+        "staff": staff,
+        "tickets": [],
+        "logs": [
+            {"time": now_str(), "actor": "system", "role": "System", "action": "INIT", "detail": "Vasista Career Solutions Modular Admin & Live Ticket Portal initialized"}
+        ]
+    }
+
+
+def load_state() -> dict:
+    if os.environ.get("VERCEL") and not os.path.exists(RUNTIME_DB_PATH) and os.path.exists(SEED_DB_PATH):
+        try:
+            shutil.copyfile(SEED_DB_PATH, RUNTIME_DB_PATH)
+        except Exception:
+            pass
+
+    if not os.path.exists(RUNTIME_DB_PATH):
+        state = default_state()
+        save_state(state)
+        return state
+
+    try:
+        with open(RUNTIME_DB_PATH, "r", encoding="utf-8-sig") as f:
+            state = json.load(f)
+    except Exception:
+        state = default_state()
+        save_state(state)
+        return state
+
+    changed = False
+    base = default_state()
+    if "settings" not in state or not isinstance(state["settings"], dict):
+        state["settings"] = base["settings"]
+        changed = True
+    else:
+        for k, v in base["settings"].items():
+            if k not in state["settings"] or state["settings"][k] in (None, ""):
+                state["settings"][k] = v
+                changed = True
+
+    if "colleges" not in state or not isinstance(state["colleges"], list):
+        state["colleges"] = base["colleges"]
+        changed = True
+
+    default_roles, default_staff = default_roles_and_staff()
+    if "roles" not in state or not isinstance(state["roles"], dict) or "Super Admin" not in state["roles"]:
+        state["roles"] = default_roles
+        changed = True
+    else:
+        for r_name, r_perms in state["roles"].items():
+            for pk in ALL_PERMISSION_KEYS:
+                if pk not in r_perms:
+                    r_perms[pk] = (r_name == "Super Admin")
+                    changed = True
+
+    if "staff" not in state or not isinstance(state["staff"], list) or len(state["staff"]) == 0:
+        state["staff"] = default_staff
+        changed = True
+    else:
+        for s in state["staff"]:
+            if "branch" not in s:
+                s["branch"] = "All Branches"
+                changed = True
+            if "active" not in s:
+                s["active"] = True
+                changed = True
+
+    for t in state.setdefault("tickets", []):
+        if "assigned_to" not in t:
+            t["assigned_to"] = "Unassigned"
+            changed = True
+        if "updated_at" not in t:
+            t["updated_at"] = t.get("replied_at") or t.get("created_at") or now_str()
+            changed = True
+
+    state.setdefault("logs", [])
+    if changed:
+        save_state(state)
+    return state
+
+
+def save_state(state: dict):
+    os.makedirs(os.path.dirname(RUNTIME_DB_PATH), exist_ok=True)
+    with open(RUNTIME_DB_PATH, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2, ensure_ascii=False)
+
+
+def append_log(state: dict, actor: str, action: str, detail: str, role: str = "Staff"):
+    state.setdefault("logs", []).insert(0, {
+        "time": now_str(),
+        "actor": actor,
+        "role": role,
+        "action": action,
+        "detail": detail
+    })
+    state["logs"] = state["logs"][:300]
+
+
+def make_token(username: str, role: str, state: dict) -> str:
+    hrs = max(1, int(state.get("settings", {}).get("session_hours", 12)))
+    ver = int(state.get("settings", {}).get("token_version", 1))
+    exp = int(time.time()) + hrs * 3600
+    payload = f"{username}|{role}|{exp}|{ver}"
+    sig = hmac.new(SECRET_KEY.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload}|{sig}"
+
+
+def verify_token(token: str, state: dict = None):
+    if not token:
+        return None
+    parts = token.split("|")
+    if len(parts) != 5:
+        return None
+    username, role, exp_str, ver_str, sig = parts
+    try:
+        if int(exp_str) < int(time.time()):
+            return None
+    except ValueError:
+        return None
+    expected = hmac.new(SECRET_KEY.encode("utf-8"), f"{username}|{role}|{exp_str}|{ver_str}".encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        return None
+    if state is not None:
+        cur_ver = int(state.get("settings", {}).get("token_version", 1))
+        if int(ver_str) != cur_ver:
+            return None
+    return {"username": username, "role": role}
+
+
+def require_permission(perm: str):
+    token = request.headers.get("X-Admin-Token", "")
+    state = load_state()
+    user = verify_token(token, state)
+    if not user:
+        return None, None, (jsonify({"error": "Unauthorized or revoked session. Please sign in again."}), 401)
+    role_perms = state.get("roles", {}).get(user["role"], {})
+    if user["role"] == "Super Admin" or role_perms.get(perm):
+        return user, state, None
+    return None, None, (jsonify({"error": f"Access denied: your role lacks '{perm}' permission."}), 403)
+
+
+@app.after_request
+def add_security_headers(resp):
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+    resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    return resp
+
+
+def safe_public_settings(settings: dict) -> dict:
+    return {k: v for k, v in settings.items() if k not in {"master_password", "token_version"}}
+
+
+# ==============================================================================
+# PUBLIC ROUTES
+# ==============================================================================
+@app.route("/")
+def index():
+    state = load_state()
+    public_colleges = [c for c in state.get("colleges", []) if c.get("visible", True)]
+    return render_template(
+        "index.html",
+        settings=safe_public_settings(state["settings"]),
+        colleges=public_colleges
+    )
+
+
+@app.route("/api/public/state", methods=["GET"])
+def api_public_state():
+    state = load_state()
+    public_colleges = [c for c in state.get("colleges", []) if c.get("visible", True)]
+    return jsonify({
+        "settings": safe_public_settings(state["settings"]),
+        "colleges": public_colleges
+    })
+
+
+# ==============================================================================
+# STUDENT OFFICE-VISIT TICKETS & REAL-TIME POP-UP SYNC
+# ==============================================================================
+@app.route("/api/tickets", methods=["POST"])
+def create_ticket():
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name", "")).strip()[:80]
+    pct_raw = str(data.get("percentage", "")).replace("%", "").strip()
+    phone_digits = re.sub(r"\D", "", str(data.get("phone", "")))
+    if phone_digits.startswith("91") and len(phone_digits) == 12:
+        phone_digits = phone_digits[2:]
+
+    branch = str(data.get("branch", "Jayanagar Metro Station (Near Dosa Camp) — 560011")).strip()[:120]
+    interest = str(data.get("interest", "B.M.S. College of Engineering (BMSCE)")).strip()[:120]
+
+    if len(name) < 2:
+        return jsonify({"error": "Please enter the student's full name (minimum 2 characters)."}), 400
+    try:
+        pct_val = float(pct_raw)
+        if pct_val < 35.0 or pct_val > 100.0:
+            return jsonify({"error": "Student percentage must be between 35% and 100%."}), 400
+    except ValueError:
+        return jsonify({"error": "Please enter a valid numeric percentage (e.g., 85.5)."}), 400
+
+    if len(phone_digits) != 10 or phone_digits[0] not in "6789":
+        return jsonify({"error": "Please enter a valid 10-digit Indian mobile number."}), 400
+
+    state = load_state()
+    existing_nums = [int(t["id"].split("-")[-1]) for t in state.get("tickets", []) if t.get("id", "").split("-")[-1].isdigit()]
+    next_num = (max(existing_nums) + 1) if existing_nums else 1001
+    tkt_id = f"TKT-2026-{next_num}"
+    formatted_phone = f"+91 {phone_digits}"
+    formatted_pct = f"{pct_val:g}%"
+    ts = now_str()
+
+    ticket = {
+        "id": tkt_id,
+        "name": name,
+        "percentage": formatted_pct,
+        "phone": formatted_phone,
+        "branch": branch,
+        "interest": interest,
+        "status": "Open",
+        "assigned_to": "Unassigned",
+        "created_at": ts,
+        "updated_at": ts,
+        "admin_reply": "",
+        "visit_timing": "",
+        "replied_at": "",
+        "replied_by": ""
+    }
+    state.setdefault("tickets", []).insert(0, ticket)
+    append_log(state, "student", "TICKET_CREATED", f"{tkt_id} by {name} ({formatted_pct}) -> {branch}", "Student")
+    save_state(state)
+    return jsonify({"ticket": ticket})
+
+
+@app.route("/api/tickets/lookup", methods=["POST"])
+def lookup_tickets():
+    data = request.get_json(silent=True) or {}
+    ids = {str(x).strip().upper() for x in data.get("ticket_ids", []) if str(x).strip()}
+    query_str = str(data.get("query", "") or data.get("phone", "")).strip()
+    query_upper = query_str.upper()
+    query_digits = re.sub(r"\D", "", query_str)
+    if query_digits.startswith("91") and len(query_digits) == 12:
+        query_digits = query_digits[2:]
+
+    state = load_state()
+    matched = []
+    for t in state.get("tickets", []):
+        tid_up = str(t.get("id", "")).upper()
+        t_digits = re.sub(r"\D", "", str(t.get("phone", "")))
+        if t_digits.startswith("91") and len(t_digits) == 12:
+            t_digits = t_digits[2:]
+
+        by_saved_id = tid_up in ids
+        by_query_id = bool(query_upper) and (query_upper == tid_up or (len(query_upper) >= 4 and query_upper in tid_up))
+        by_query_phone = len(query_digits) >= 6 and query_digits in t_digits
+        if by_saved_id or by_query_id or by_query_phone:
+            matched.append(t)
+
+    return jsonify({"tickets": matched})
+
+
+# ==============================================================================
+# ADMIN AUTHENTICATION, MODULAR DASHBOARD & SECURITY
+# ==============================================================================
+@app.route("/api/admin/login", methods=["POST"])
+def admin_login():
+    data = request.get_json(silent=True) or {}
+    raw_user = str(data.get("username", "")).strip()
+    norm_user = re.sub(r"[\s_\-]+", "", raw_user.lower())
+    password = str(data.get("password", "")).strip()
+
+    state = load_state()
+    master_pwd = state.get("settings", {}).get("master_password") or DEFAULT_MASTER_PASS
+
+    if password == master_pwd and norm_user in {"", "superadmin", "admin", "vasista", "vasistacareersolutions", "director"}:
+        perms = state.get("roles", {}).get("Super Admin", {k: True for k in ALL_PERMISSION_KEYS})
+        token = make_token("superadmin", "Super Admin", state)
+        append_log(state, "superadmin", "LOGIN", "Authenticated as Super Admin", "Super Admin")
+        save_state(state)
+        return jsonify({
+            "token": token,
+            "user": {
+                "username": "superadmin",
+                "full_name": "Director — Vasista Career Solutions",
+                "role": "Super Admin",
+                "permissions": perms
+            }
+        })
+
+    for member in state.get("staff", []):
+        if not member.get("active", True):
+            continue
+        m_user = re.sub(r"[\s_\-]+", "", str(member.get("username", "")).lower())
+        m_name = re.sub(r"[\s_\-]+", "", str(member.get("full_name", "")).lower())
+        if (norm_user == m_user or (norm_user and norm_user == m_name)) and member.get("password") == password:
+            role = member.get("role", "Admissions Counselor")
+            perms = state.get("roles", {}).get(role, {})
+            token = make_token(member["username"], role, state)
+            append_log(state, member["username"], "LOGIN", f"Authenticated as {role}", role)
+            save_state(state)
+            return jsonify({
+                "token": token,
+                "user": {
+                    "username": member["username"],
+                    "full_name": member.get("full_name", member["username"]),
+                    "role": role,
+                    "permissions": perms
+                }
+            })
+
+    return jsonify({"error": "Invalid credentials or suspended account. Use 'superadmin' and your admin password."}), 401
+
+
+@app.route("/api/admin/dashboard", methods=["GET"])
+def admin_dashboard():
+    token = request.headers.get("X-Admin-Token", "")
+    state = load_state()
+    user = verify_token(token, state)
+    if not user:
+        return jsonify({"error": "Unauthorized or expired session"}), 401
+
+    is_super = (user["role"] == "Super Admin")
+    role_perms = state.get("roles", {}).get(user["role"], {})
+    if is_super:
+        role_perms = {k: True for k in ALL_PERMISSION_KEYS}
+
+    should_mask = bool(state["settings"].get("mask_student_pii", False)) and not is_super
+    tickets_out = []
+    if is_super or role_perms.get("view_tickets") or role_perms.get("reply_tickets"):
+        for t in state.get("tickets", []):
+            t_copy = dict(t)
+            if should_mask:
+                t_copy["phone"] = mask_phone(t_copy.get("phone", ""))
+            tickets_out.append(t_copy)
+
+    safe_staff = [
+        {
+            "username": s["username"],
+            "full_name": s["full_name"],
+            "role": s["role"],
+            "branch": s.get("branch", "All Branches"),
+            "active": s.get("active", True)
+        }
+        for s in state.get("staff", [])
+    ]
+
+    return jsonify({
+        "user": {"username": user["username"], "role": user["role"], "permissions": role_perms},
+        "settings": safe_public_settings(state["settings"]),
+        "colleges": state["colleges"],
+        "tickets": tickets_out,
+        "roles": state["roles"] if (is_super or role_perms.get("manage_roles")) else {},
+        "staff": safe_staff,
+        "logs": state["logs"] if (is_super or role_perms.get("view_logs")) else []
+    })
+
+
+@app.route("/api/admin/settings", methods=["POST"])
+def update_settings():
+    user, state, err = require_permission("edit_settings")
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    editable_keys = [
+        "theme", "consultancy_name", "tagline", "hero_title", "hero_subtitle",
+        "whatsapp_number", "office_jayanagar", "office_jayanagar_hours",
+        "office_sanjaynagar", "office_sanjaynagar_hours"
+    ]
+    updated_fields = []
+    for key in editable_keys:
+        if key in data and str(data[key]).strip():
+            state["settings"][key] = str(data[key]).strip()
+            updated_fields.append(key)
+
+    append_log(state, user["username"], "SETTINGS_UPDATED", f"Updated: {', '.join(updated_fields)}", user["role"])
+    save_state(state)
+    return jsonify({"settings": safe_public_settings(state["settings"])})
+
+
+@app.route("/api/admin/security", methods=["POST"])
+def update_security():
+    user, state, err = require_permission("manage_roles")
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    actions_taken = []
+
+    if "mask_student_pii" in data:
+        state["settings"]["mask_student_pii"] = bool(data["mask_student_pii"])
+        actions_taken.append(f"PII_Mask={state['settings']['mask_student_pii']}")
+
+    if "session_hours" in data:
+        hrs = max(1, min(72, int(data["session_hours"])))
+        state["settings"]["session_hours"] = hrs
+        actions_taken.append(f"SessionHours={hrs}h")
+
+    new_master = str(data.get("new_master_password", "")).strip()
+    if new_master:
+        if len(new_master) < 6:
+            return jsonify({"error": "New Master Admin password must be at least 6 characters."}), 400
+        state["settings"]["master_password"] = new_master
+        for s in state.get("staff", []):
+            if s.get("username") == "superadmin":
+                s["password"] = new_master
+        actions_taken.append("MasterPasswordRotated")
+
+    new_token = None
+    if data.get("revoke_all_sessions"):
+        state["settings"]["token_version"] = int(state["settings"].get("token_version", 1)) + 1
+        new_token = make_token(user["username"], user["role"], state)
+        actions_taken.append("AllSessionsRevoked")
+
+    append_log(state, user["username"], "SECURITY_UPDATED", ", ".join(actions_taken) or "Security check", user["role"])
+    save_state(state)
+    return jsonify({"settings": safe_public_settings(state["settings"]), "new_token": new_token})
+
+
+@app.route("/api/admin/export", methods=["GET"])
+def export_backup():
+    user, state, err = require_permission("manage_roles")
+    if err:
+        return err
+    clean_export = dict(state)
+    clean_export["settings"] = safe_public_settings(state["settings"])
+    clean_export["staff"] = [
+        {k: v for k, v in s.items() if k != "password"} for s in state.get("staff", [])
+    ]
+    append_log(state, user["username"], "BACKUP_EXPORTED", "Downloaded portal JSON snapshot", user["role"])
+    save_state(state)
+    return jsonify(clean_export)
+
+
+# ==============================================================================
+# COLLEGES & COURSES CRUD
+# ==============================================================================
+@app.route("/api/admin/colleges", methods=["POST"])
+def add_or_update_college():
+    user, state, err = require_permission("edit_colleges")
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    cid = data.get("id")
+    courses_raw = data.get("courses", [])
+    courses = [compute_course_metrics(c) for c in courses_raw] if courses_raw else []
+
+    if cid:
+        for col in state["colleges"]:
+            if col["id"] == cid:
+                col["name"] = str(data.get("name", col["name"])).strip()
+                col["stream"] = str(data.get("stream", col["stream"])).strip()
+                col["location"] = str(data.get("location", col["location"])).strip()
+                col["accreditation"] = str(data.get("accreditation", col["accreditation"])).strip()
+                col["details"] = str(data.get("details", col["details"])).strip()
+                if data.get("photo"):
+                    col["photo"] = str(data["photo"]).strip()
+                if "visible" in data:
+                    col["visible"] = bool(data["visible"])
+                if courses:
+                    col["courses"] = courses
+                append_log(state, user["username"], "COLLEGE_EDITED", f"Updated {col['name']} (visible={col['visible']})", user["role"])
+                save_state(state)
+                return jsonify({"college": col})
+        return jsonify({"error": "College not found"}), 404
+
+    new_col = {
+        "id": f"col-{secrets.token_hex(3)}",
+        "name": str(data.get("name", "New Institution")).strip(),
+        "stream": str(data.get("stream", "Engineering")).strip(),
+        "location": str(data.get("location", "Bengaluru")).strip(),
+        "accreditation": str(data.get("accreditation", "UGC / AICTE Approved")).strip(),
+        "details": str(data.get("details", "Direct management and merit quota seat assistance.")).strip(),
+        "photo": str(data.get("photo") or "https://images.unsplash.com/photo-1562774053-701939374585?auto=format&fit=crop&w=900&q=80").strip(),
+        "visible": bool(data.get("visible", True)),
+        "courses": courses or [
+            compute_course_metrics({"name": "Standard Degree Program", "duration": "4 Years", "year_wise_fee": 150000, "total_package": 700000, "our_total_package": 580000})
+        ]
+    }
+    state["colleges"].append(new_col)
+    append_log(state, user["username"], "COLLEGE_ADDED", f"Added {new_col['name']} ({new_col['stream']})", user["role"])
+    save_state(state)
+    return jsonify({"college": new_col})
+
+
+@app.route("/api/admin/colleges/<cid>/toggle", methods=["POST"])
+def toggle_college_visibility(cid):
+    user, state, err = require_permission("edit_colleges")
+    if err:
+        return err
+    for col in state["colleges"]:
+        if col["id"] == cid:
+            col["visible"] = not col.get("visible", True)
+            append_log(state, user["username"], "VISIBILITY_TOGGLED", f"{col['name']} -> {'Shown' if col['visible'] else 'Hidden'}", user["role"])
+            save_state(state)
+            return jsonify({"college": col})
+    return jsonify({"error": "College not found"}), 404
+
+
+@app.route("/api/admin/colleges/<cid>", methods=["DELETE"])
+def delete_college(cid):
+    user, state, err = require_permission("delete_colleges")
+    if err:
+        return err
+    before = len(state["colleges"])
+    removed_name = next((c["name"] for c in state["colleges"] if c["id"] == cid), cid)
+    state["colleges"] = [c for c in state["colleges"] if c["id"] != cid]
+    if len(state["colleges"]) == before:
+        return jsonify({"error": "College not found"}), 404
+    append_log(state, user["username"], "COLLEGE_DELETED", f"Deleted {removed_name}", user["role"])
+    save_state(state)
+    return jsonify({"deleted": cid})
+
+
+@app.route("/api/admin/colleges/<cid>/courses", methods=["POST"])
+def save_college_courses(cid):
+    user, state, err = require_permission("edit_prices")
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    courses_raw = data.get("courses", [])
+    for col in state["colleges"]:
+        if col["id"] == cid:
+            col["courses"] = [compute_course_metrics(c) for c in courses_raw]
+            append_log(state, user["username"], "PRICES_UPDATED", f"Updated {len(col['courses'])} courses in {col['name']}", user["role"])
+            save_state(state)
+            return jsonify({"college": col})
+    return jsonify({"error": "College not found"}), 404
+
+
+# ==============================================================================
+# TICKET SYSTEM MANAGEMENT (ASSIGN, STATUS, REPLY POP-UP, DELETE)
+# ==============================================================================
+@app.route("/api/admin/tickets/<tid>/update", methods=["POST"])
+def update_ticket_admin(tid):
+    user, state, err = require_permission("reply_tickets")
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    reply_msg = str(data.get("admin_reply", "")).strip()
+    timing = str(data.get("visit_timing", "")).strip()
+    status = str(data.get("status", "Replied")).strip()
+    assigned_to = str(data.get("assigned_to", "Unassigned")).strip()
+
+    if status not in {"Open", "Replied", "Completed", "Cancelled"}:
+        status = "Replied"
+
+    ts = now_str()
+    for t in state.get("tickets", []):
+        if t["id"] == tid:
+            t["status"] = status
+            t["assigned_to"] = assigned_to or "Unassigned"
+            t["updated_at"] = ts
+            if timing:
+                t["visit_timing"] = timing
+            if reply_msg:
+                t["admin_reply"] = reply_msg
+                if not t.get("visit_timing"):
+                    t["visit_timing"] = "Tomorrow, 11:00 AM - 4:00 PM"
+            if status in {"Replied", "Completed"} or reply_msg:
+                t["replied_at"] = ts
+                t["replied_by"] = user["username"]
+            append_log(state, user["username"], "TICKET_UPDATED", f"{tid} [{status}] Assigned={t['assigned_to']} Timing={t.get('visit_timing', '')}", user["role"])
+            save_state(state)
+            return jsonify({"ticket": t})
+    return jsonify({"error": "Ticket not found"}), 404
+
+
+@app.route("/api/admin/tickets/<tid>", methods=["DELETE"])
+def delete_ticket_admin(tid):
+    user, state, err = require_permission("manage_roles")
+    if err:
+        return err
+    before = len(state.get("tickets", []))
+    state["tickets"] = [t for t in state.get("tickets", []) if t["id"] != tid]
+    if len(state["tickets"]) == before:
+        return jsonify({"error": "Ticket not found"}), 404
+    append_log(state, user["username"], "TICKET_DELETED", f"Removed ticket {tid}", user["role"])
+    save_state(state)
+    return jsonify({"deleted": tid})
+
+
+# ==============================================================================
+# OCR FEE IMPORTER
+# ==============================================================================
+@app.route("/api/admin/ocr-import", methods=["POST"])
+def ocr_import_fees():
+    user, state, err = require_permission("use_ocr")
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    cid = data.get("college_id")
+    raw_text = str(data.get("ocr_text", ""))
+    default_disc = float(data.get("default_discount_pct", 15))
+
+    parsed_courses = []
+    for line in raw_text.splitlines():
+        clean = line.strip()
+        if len(clean) < 4:
+            continue
+        nums = [int(n.replace(",", "")) for n in re.findall(r"\b\d[\d,]{3,8}\b", clean)]
+        if not nums:
+            continue
+        course_title = re.sub(r"[\d,₹Rs\.\-\|:]+$", "", re.split(r"\d[\d,]{3,8}", clean)[0]).strip(" -:|")
+        if len(course_title) < 3:
+            course_title = f"Extracted Course {len(parsed_courses) + 1}"
+
+        if len(nums) >= 3:
+            yr_fee, reg_pkg, our_pkg = nums[0], nums[1], nums[2]
+        elif len(nums) == 2:
+            yr_fee, reg_pkg = nums[0], nums[1]
+            our_pkg = int(round(reg_pkg * (1.0 - default_disc / 100.0), -2))
+        else:
+            reg_pkg = nums[0]
+            yr_fee = int(round(reg_pkg / 4.0, -2))
+            our_pkg = int(round(reg_pkg * (1.0 - default_disc / 100.0), -2))
+
+        parsed_courses.append(compute_course_metrics({
+            "name": course_title,
+            "duration": "4 Years",
+            "year_wise_fee": yr_fee,
+            "total_package": reg_pkg,
+            "our_total_package": our_pkg
+        }))
+
+    if not parsed_courses:
+        return jsonify({"error": "Could not detect course names with numeric fee figures in the OCR text."}), 400
+
+    for col in state["colleges"]:
+        if col["id"] == cid:
+            col["courses"].extend(parsed_courses)
+            append_log(state, user["username"], "OCR_AUTO_UPDATE", f"Imported {len(parsed_courses)} courses into {col['name']}", user["role"])
+            save_state(state)
+            return jsonify({"college": col, "imported_count": len(parsed_courses)})
+    return jsonify({"error": "Target college not found"}), 404
+
+
+# ==============================================================================
+# RBAC ROLES, EMPLOYEE ACCOUNTS & LOGS
+# ==============================================================================
+@app.route("/api/admin/roles", methods=["POST"])
+def update_roles():
+    user, state, err = require_permission("manage_roles")
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    role_name = str(data.get("role_name", "")).strip()
+    perms = data.get("permissions", {})
+    if not role_name or role_name == "Super Admin":
+        return jsonify({"error": "Cannot modify Super Admin or empty role name"}), 400
+
+    state["roles"][role_name] = {k: bool(perms.get(k)) for k in ALL_PERMISSION_KEYS}
+    append_log(state, user["username"], "ROLE_UPDATED", f"Saved role '{role_name}'", user["role"])
+    save_state(state)
+    return jsonify({"roles": state["roles"]})
+
+
+@app.route("/api/admin/staff", methods=["POST"])
+def add_staff():
+    user, state, err = require_permission("manage_roles")
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    uname = str(data.get("username", "")).strip()
+    pwd = str(data.get("password", "")).strip()
+    fname = str(data.get("full_name", uname)).strip()
+    role = str(data.get("role", "Admissions Counselor")).strip()
+    branch = str(data.get("branch", "All Branches")).strip()
+
+    if not uname or not pwd or role not in state.get("roles", {}):
+        return jsonify({"error": "Valid username, password, and role are required"}), 400
+    if any(s["username"].lower() == uname.lower() for s in state["staff"]):
+        return jsonify({"error": "Username already exists"}), 400
+
+    state["staff"].append({
+        "username": uname,
+        "password": pwd,
+        "full_name": fname,
+        "role": role,
+        "branch": branch,
+        "active": True
+    })
+    append_log(state, user["username"], "STAFF_HIRED", f"Added employee '{uname}' ({role}, {branch})", user["role"])
+    save_state(state)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/admin/staff/<uname>/update", methods=["POST"])
+def update_staff_member(uname):
+    user, state, err = require_permission("manage_roles")
+    if err:
+        return err
+    if uname.lower() == "superadmin":
+        return jsonify({"error": "Use Security Controls to update Super Admin password."}), 400
+
+    data = request.get_json(silent=True) or {}
+    for s in state.get("staff", []):
+        if s["username"].lower() == uname.lower():
+            if "role" in data and data["role"] in state.get("roles", {}):
+                s["role"] = data["role"]
+            if "branch" in data and str(data["branch"]).strip():
+                s["branch"] = str(data["branch"]).strip()
+            if "active" in data:
+                s["active"] = bool(data["active"])
+            if data.get("new_password") and len(str(data["new_password"]).strip()) >= 4:
+                s["password"] = str(data["new_password"]).strip()
+            append_log(state, user["username"], "STAFF_UPDATED", f"Updated employee '{s['username']}' (role={s['role']}, active={s['active']})", user["role"])
+            save_state(state)
+            return jsonify({"ok": True})
+    return jsonify({"error": "Employee not found"}), 404
+
+
+@app.route("/api/admin/staff/<uname>", methods=["DELETE"])
+def delete_staff_member(uname):
+    user, state, err = require_permission("manage_roles")
+    if err:
+        return err
+    if uname.lower() == "superadmin":
+        return jsonify({"error": "Cannot delete primary superadmin account."}), 400
+    before = len(state.get("staff", []))
+    state["staff"] = [s for s in state.get("staff", []) if s["username"].lower() != uname.lower()]
+    if len(state["staff"]) == before:
+        return jsonify({"error": "Employee not found"}), 404
+    append_log(state, user["username"], "STAFF_REMOVED", f"Deleted employee '{uname}'", user["role"])
+    save_state(state)
+    return jsonify({"deleted": uname})
+
+
+@app.route("/api/admin/logs/clear", methods=["POST"])
+def clear_logs():
+    user, state, err = require_permission("manage_roles")
+    if err:
+        return err
+    state["logs"] = [
+        {"time": now_str(), "actor": user["username"], "role": user["role"], "action": "LOGS_CLEARED", "detail": "Audit log history cleared by Super Admin"}
+    ]
+    save_state(state)
+    return jsonify({"ok": True})
+
+
+# ==============================================================================
+# ENHANCED MENU-AWARE & POP-UP-LINKED AI CHATBOT ENGINE
+# ==============================================================================
+def _extract_budget_inr(text: str):
+    q = text.lower().replace(",", "")
+    lakh_match = re.search(r"(?:under|below|within|less than|upto|up to|max|budget|around)?\s*(\d+(?:\.\d+)?)\s*(?:lakh|lakhs|lac|lacs|l)\b", q)
+    if lakh_match:
+        return float(lakh_match.group(1)) * 100000.0
+    k_match = re.search(r"(?:under|below|within|less than|upto|up to|max|budget|around)?\s*(\d+(?:\.\d+)?)\s*k\b", q)
+    if k_match:
+        return float(k_match.group(1)) * 1000.0
+    num_match = re.search(r"(?:under|below|within|less than|upto|up to|max|budget|rs\.?|₹)\s*(\d{4,8})\b", q)
+    if num_match:
+        return float(num_match.group(1))
+    return None
+
+
+def _extract_percentage(text: str):
+    m = re.search(r"\b(\d{2}(?:\.\d+)?)\s*(?:%|percent|percentage|marks)\b", text.lower())
+    if m:
+        val = float(m.group(1))
+        if 35.0 <= val <= 100.0:
+            return val
+    return None
+
+
+def _relevance_score(query: str, target: str) -> float:
+    q_clean = re.sub(r"[^a-z0-9\s]", " ", query.lower()).strip()
+    t_clean = re.sub(r"[^a-z0-9\s]", " ", target.lower()).strip()
+    if not q_clean or not t_clean:
+        return 0.0
+    stop = {"fee", "fees", "course", "courses", "college", "colleges", "what", "show", "tell", "me", "for", "in", "the", "is", "of", "and", "with", "under", "below", "package", "price"}
+    q_tokens = [w for w in q_clean.split() if len(w) > 1 and w not in stop]
+    if not q_tokens:
+        return difflib.SequenceMatcher(None, q_clean, t_clean).ratio() * 0.5
+    hits = 0.0
+    t_words = t_clean.split()
+    for qt in q_tokens:
+        if qt in t_clean:
+            hits += 1.0
+        else:
+            best_word = max((difflib.SequenceMatcher(None, qt, tw).ratio() for tw in t_words), default=0.0)
+            if best_word >= 0.78:
+                hits += best_word * 0.85
+    token_ratio = hits / len(q_tokens)
+    seq_ratio = difflib.SequenceMatcher(None, q_clean, t_clean).ratio()
+    return round((0.75 * token_ratio) + (0.25 * seq_ratio), 4)
+
+
+@app.route("/api/chat", methods=["POST"])
+def api_chat():
+    payload = request.get_json(silent=True) or {}
+    raw_msg = (payload.get("message") or "").strip()
+    msg = raw_msg.lower()
+
+    state = load_state()
+    visible_colleges = [c for c in state.get("colleges", []) if c.get("visible", True)]
+    tickets = state.get("tickets", [])
+    wa_digits = re.sub(r"\D", "", state["settings"].get("whatsapp_number", "918431825871")) or "918431825871"
+    wa_link = f"https://wa.me/{wa_digits}?text={quote('Hello Vasista Career Solutions, I need guidance regarding: ' + (raw_msg or 'BMSCE Admissions & Fees'))}"
+
+    if not raw_msg:
+        return jsonify({
+            "reply": "👋 Welcome to <strong>Vasista Career Solutions</strong>! Ask me about <strong>B.M.S. College of Engineering (BMSCE)</strong> fees, discounts by your %, or book an office visit.",
+            "actions": [
+                {"type": "menu", "view": "All", "label": "🏫 Browse Colleges"},
+                {"type": "ticket_modal", "label": "🎫 Book Office Visit"},
+                {"type": "office_view", "label": "📍 Bangalore Offices"}
+            ],
+            "suggestions": ["BMSCE CSE & AI fees", "Engineering fees under 9 lakh", "I scored 85%, what options?", "Office address & timings"]
+        })
+
+    tkt_match = re.search(r"\b(tkt-\d{4}-\d+)\b", msg)
+    if tkt_match or any(k in msg for k in ["my ticket", "ticket status", "reply status", "visit status", "appointment status"]):
+        if tkt_match:
+            tid = tkt_match.group(1).upper()
+            found_tkt = next((t for t in tickets if str(t.get("id", "")).upper() == tid), None)
+            if found_tkt:
+                reply_info = found_tkt.get("admin_reply") or "Awaiting counselor timing assignment."
+                return jsonify({
+                    "reply": (
+                        f"🎫 <strong>Ticket {found_tkt['id']}</strong> ({found_tkt.get('name', 'Student')})<br>"
+                        f"• <strong>Branch:</strong> {found_tkt.get('branch')}<br>"
+                        f"• <strong>Status:</strong> {found_tkt.get('status')} (Counselor: {found_tkt.get('assigned_to', 'Assigned')})<br>"
+                        f"• <strong>Timings / Reply:</strong> {found_tkt.get('visit_timing')} — {reply_info}"
+                    ),
+                    "actions": [
+                        {"type": "my_tickets", "label": "📋 Open Ticket Module"},
+                        {"type": "whatsapp", "url": wa_link, "label": "💬 Confirm on WhatsApp"}
+                    ],
+                    "suggestions": ["Book another office visit", "Show BMSCE fee structure", "Jayanagar branch address"]
+                })
+        return jsonify({
+            "reply": "Submit your <strong>Name, Student Percentage, and Contact Number</strong> to generate an instant Office-Visit Ticket, or open the <strong>Office Visit & Tickets</strong> module to track live counselor updates.",
+            "actions": [
+                {"type": "ticket_modal", "label": "🎫 Open Office-Visit Form"},
+                {"type": "my_tickets", "label": "📋 Open Ticket Module"}
+            ],
+            "suggestions": ["Book Jayanagar office visit", "Book Sanjay Nagar office visit", "Connect on WhatsApp"]
+        })
+
+    if any(k in msg for k in ["address", "location", "office", "branch", "jayanagar", "jayanagara", "dosa camp", "sanjay", "contact", "phone", "whatsapp", "timing", "visit"]):
+        return jsonify({
+            "reply": (
+                "📍 <strong>Vasista Career Solutions — Bengaluru Offices:</strong><br>"
+                f"1. <strong>Jayanagar Branch:</strong> {state['settings']['office_jayanagar']}<br>"
+                f"2. <strong>Sanjay Nagar Branch:</strong> {state['settings']['office_sanjaynagar']}<br>"
+                f"📞 <strong>WhatsApp Desk:</strong> {state['settings']['whatsapp_number']}"
+            ),
+            "actions": [
+                {"type": "ticket_modal", "label": "🎫 Book Office Visit"},
+                {"type": "office_view", "label": "🗺️ Open Office & WhatsApp Panel"},
+                {"type": "whatsapp", "url": wa_link, "label": "💬 WhatsApp Desk"}
+            ],
+            "suggestions": ["Book office visit now", "BMSCE fee structure", "Courses under 9 lakh"]
+        })
+
+    stream_map = {
+        "Engineering": ["engineering", "btech", "b.tech", "be", "b.e", "cse", "computer science", "ise", "information science", "ece", "mechanical", "aerospace", "ai", "ml", "bms", "bmsce"],
+        "Medical": ["medical", "mbbs", "bds", "nursing", "bpharm", "pharm", "pharmacy", "physiotherapy", "bpt", "allied", "neet"],
+        "Commerce": ["commerce", "bcom", "b.com", "ca", "acca", "accountancy", "finance"],
+        "Management": ["management", "mba", "bba", "pgdm", "business"]
+    }
+    detected_stream = None
+    for s_name, keywords in stream_map.items():
+        if any(re.search(rf"\b{re.escape(kw)}\b", msg) for kw in keywords):
+            detected_stream = s_name
+            break
+
+    budget_inr = _extract_budget_inr(msg)
+    student_pct = _extract_percentage(msg)
+
+    candidates = []
+    for col in visible_colleges:
+        col_stream = col.get("stream", "Engineering")
+        col_text = f"{col.get('name', '')} {col_stream} {col.get('location', '')} {col.get('accreditation', '')} {col.get('details', '')}"
+        col_score = _relevance_score(raw_msg, col_text)
+
+        for crs in col.get("courses", []):
+            crs_text = f"{col_text} {crs.get('name', '')} {crs.get('duration', '')}"
+            score = max(col_score, _relevance_score(raw_msg, crs_text))
+            candidates.append({
+                "college": col,
+                "course": crs,
+                "stream": col_stream,
+                "score": score,
+                "our_pkg": float(crs.get("our_total_package", 0)),
+                "reg_pkg": float(crs.get("total_package", 0)),
+                "yr_fee": float(crs.get("year_wise_fee", 0)),
+                "disc_pct": crs.get("discount_pct", 0),
+                "disc_amt": float(crs.get("discount_amount", 0))
+            })
+
+    exact_matches = candidates
+    if detected_stream:
+        exact_matches = [x for x in exact_matches if x["stream"].lower() == detected_stream.lower()]
+    if budget_inr is not None:
+        exact_matches = [x for x in exact_matches if 0 < x["our_pkg"] <= budget_inr]
+
+    exact_matches.sort(key=lambda x: (x["score"], x["disc_pct"]), reverse=True)
+
+    if exact_matches and (exact_matches[0]["score"] >= 0.20 or detected_stream or budget_inr is not None):
+        top_items = exact_matches[:4]
+        lines, actions, seen_cols = [], [], set()
+        header_bits = []
+        if detected_stream:
+            header_bits.append(f"<strong>{detected_stream}</strong>")
+        if budget_inr is not None:
+            header_bits.append(f"within <strong>₹{int(budget_inr):,}</strong>")
+        if student_pct is not None:
+            header_bits.append(f"for <strong>{student_pct}%</strong>")
+
+        intro = f"✅ Exact matches {' '.join(header_bits)}:" if header_bits else "✅ Matching colleges & packages:"
+        for item in top_items:
+            c, cr = item["college"], item["course"]
+            lines.append(
+                f"• <strong>{c['name']}</strong> — <em>{cr['name']}</em><br>"
+                f"&nbsp;&nbsp;Year-Wise: <strong>₹{int(item['yr_fee']):,}</strong> | Regular: <s>₹{int(item['reg_pkg']):,}</s> | "
+                f"Our Package: <strong>₹{int(item['our_pkg']):,}</strong> (<strong>{item['disc_pct']}% OFF</strong>, Save ₹{int(item['disc_amt']):,})"
+            )
+            if c["id"] not in seen_cols:
+                seen_cols.add(c["id"])
+                actions.append({"type": "college_modal", "college_id": c["id"], "label": f"📊 {c['name'][:22]} Fees"})
+
+        if detected_stream:
+            actions.insert(0, {"type": "menu", "view": detected_stream, "label": f"📂 Open {detected_stream} Menu"})
+        actions.append({"type": "ticket_modal", "label": "🎫 Book Office Visit"})
+
+        pct_note = ""
+        if student_pct is not None:
+            tier = "eligible for our highest merit-cum-management fee concession" if student_pct >= 75 else "eligible for assisted management quota admission"
+            pct_note = f"<br>🎓 <em>With {student_pct}%, you are {tier}.</em>"
+
+        return jsonify({
+            "reply": f"{intro}<br>{'<br>'.join(lines)}{pct_note}",
+            "actions": actions[:4],
+            "suggestions": ["Book visit for BMSCE", "Office addresses", "Connect on WhatsApp"]
+        })
+
+    partial_pool = sorted(candidates, key=lambda x: (x["score"], x["disc_pct"]), reverse=True)
+    partial_reason = "Here are the available courses & discounted packages on Vasista Career Solutions:"
+    if detected_stream and not any(x["stream"].lower() == detected_stream.lower() for x in candidates):
+        partial_reason = f"<strong>{detected_stream}</strong> colleges are being updated shortly in Admin. Meanwhile, here are our currently unlocked packages:"
+    elif budget_inr is not None:
+        partial_reason = f"No package is under ₹{int(budget_inr):,}, so here are our most affordable packages available:"
+
+    top_partial = partial_pool[:3]
+    p_lines = [
+        f"• <strong>{x['college']['name']}</strong> ({x['stream']}) — <em>{x['course']['name']}</em>: "
+        f"Our Package <strong>₹{int(x['our_pkg']):,}</strong> (Year-Wise: ₹{int(x['yr_fee']):,}, <strong>{x['disc_pct']}% OFF</strong>)"
+        for x in top_partial
+    ]
+    p_actions = [{"type": "college_modal", "college_id": x["college"]["id"], "label": f"🏫 {x['college']['name'][:22]} Fees"} for x in top_partial[:1]]
+    p_actions.append({"type": "whatsapp", "url": wa_link, "label": "💬 Ask on WhatsApp"})
+    p_actions.append({"type": "ticket_modal", "label": "🎫 Book Office Visit"})
+
+    return jsonify({
+        "reply": f"💡 {partial_reason}<br>{'<br>'.join(p_lines)}",
+        "actions": p_actions[:4],
+        "suggestions": ["BMSCE CSE fees", "BMSCE AI & ML fees", "Office addresses", "Book office visit"]
+    })
+
+
+
+
+
+
+
+# === BEGIN VASISTA_FULL_SYNC_V5 ===
+import os as _vs_os
+import glob as _vs_glob
+import json as _vs_json
+import re as _vs_re
+from datetime import datetime as _vs_dt
+
+def _vs_all_state_files():
+    base_dir = _vs_os.path.dirname(_vs_os.path.abspath(__file__))
+    candidates = [
+        _vs_os.path.join(base_dir, "portal_state.json"),
+        _vs_os.path.join(base_dir, "data", "portal_state.json"),
+        _vs_os.path.join(base_dir, "state.json"),
+    ]
+    found = [p for p in candidates if _vs_os.path.exists(p)]
+    for p in _vs_glob.glob(_vs_os.path.join(base_dir, "**", "*.json"), recursive=True):
+        if any(x in p for x in ("venv", ".venv", "node_modules", "__pycache__", "backup_")):
+            continue
+        if p in found:
+            continue
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                d = _vs_json.load(f)
+            if isinstance(d, dict) and isinstance(d.get("colleges"), list):
+                found.append(p)
+        except Exception:
+            continue
+    if not found:
+        found.append(_vs_os.path.join(base_dir, "portal_state.json"))
+    return found
+
+
+def _vs_parse_years(raw_c):
+    for k in ("duration_years", "years"):
+        if raw_c.get(k) not in (None, ""):
+            try:
+                y = int(float(str(raw_c[k]).strip()))
+                if 1 <= y <= 6:
+                    return y
+            except Exception:
+                pass
+    dur_str = str(raw_c.get("duration") or "4")
+    m = _vs_re.search(r"(\d+)", dur_str)
+    if m:
+        y = int(m.group(1))
+        if 1 <= y <= 6:
+            return y
+    return 4
+
+
+def _vs_num(val, default=0.0):
+    if val in (None, ""):
+        return default
+    try:
+        cleaned = str(val).replace(",", "").replace("₹", "").strip()
+        return float(cleaned)
+    except Exception:
+        return default
+
+
+def _vs_normalize_course(raw_c, idx=0, default_stream="Engineering & Technology"):
+    c = dict(raw_c or {})
+    years = _vs_parse_years(c)
+
+    cname = str(
+        c.get("name")
+        or c.get("course_name")
+        or c.get("branch")
+        or c.get("title")
+        or f"Course {idx + 1}"
+    ).strip()
+
+    cstream = str(c.get("stream") or c.get("category") or default_stream).strip()
+    quota_type = str(c.get("quota_type") or "Management Quota (2026-27 Structure)").strip()
+
+    # Resolve year-wise base fee & total base package consistently
+    yr_raw = _vs_num(c.get("year_wise_fee"), -1)
+    if yr_raw < 0:
+        yr_raw = _vs_num(c.get("annual_fee"), -1)
+    if yr_raw < 0:
+        yr_raw = _vs_num(c.get("fee"), -1)
+    if yr_raw < 0:
+        yr_raw = _vs_num(c.get("yearly_fee"), -1)
+
+    tot_raw = _vs_num(c.get("total_package"), -1)
+    if tot_raw < 0:
+        tot_raw = _vs_num(c.get("regular_fee"), -1)
+    if tot_raw < 0:
+        tot_raw = _vs_num(c.get("package_fee"), -1)
+
+    if yr_raw >= 0 and tot_raw < 0:
+        yr_fee = round(yr_raw)
+        tot_pkg = round(yr_fee * years)
+    elif tot_raw >= 0 and yr_raw < 0:
+        tot_pkg = round(tot_raw)
+        yr_fee = round(tot_pkg / years)
+    elif yr_raw >= 0 and tot_raw >= 0:
+        yr_fee = round(yr_raw)
+        tot_pkg = round(tot_raw) if tot_raw > 0 else round(yr_fee * years)
+    else:
+        yr_fee = 0
+        tot_pkg = 0
+
+    # Resolve Our Offer Total Package & Our Offer Year-Wise Fee
+    our_tot_raw = _vs_num(c.get("our_total_package"), -1)
+    if our_tot_raw < 0:
+        our_tot_raw = _vs_num(c.get("our_fee"), -1)
+    if our_tot_raw < 0:
+        our_tot_raw = _vs_num(c.get("discounted_fee"), -1)
+    if our_tot_raw < 0:
+        our_tot_raw = _vs_num(c.get("offer_fee"), -1)
+
+    our_yr_raw = _vs_num(c.get("our_year_wise_fee"), -1)
+    if our_yr_raw < 0:
+        our_yr_raw = _vs_num(c.get("our_annual_fee"), -1)
+
+    if our_tot_raw >= 0:
+        our_pkg = round(our_tot_raw)
+        our_yr = round(our_pkg / years)
+    elif our_yr_raw >= 0:
+        our_yr = round(our_yr_raw)
+        our_pkg = round(our_yr * years)
+    else:
+        our_pkg = tot_pkg
+        our_yr = yr_fee
+
+    disc_amt = max(0, tot_pkg - our_pkg)
+    disc_pct = round((disc_amt / tot_pkg) * 100, 1) if tot_pkg > 0 else 0.0
+
+    cid = str(c.get("id") or f"crs_{idx}_{abs(hash(cname)) % 100000}")
+    elig = str(c.get("eligibility") or "10+2 PCM (Min 45%) | Management Quota").strip()
+    notes = str(c.get("notes") or "").strip()
+
+    # Keep every canonical field AND UI alias synchronized
+    c.update({
+        "id": cid,
+        "name": cname,
+        "course_name": cname,
+        "branch": cname,
+        "stream": cstream,
+        "category": cstream,
+        "quota_type": quota_type,
+        "duration": f"{years} Years",
+        "duration_years": years,
+        "years": years,
+        "year_wise_fee": yr_fee,
+        "annual_fee": yr_fee,
+        "fee": yr_fee,
+        "yearly_fee": yr_fee,
+        "total_package": tot_pkg,
+        "regular_fee": tot_pkg,
+        "package_fee": tot_pkg,
+        "our_total_package": our_pkg,
+        "our_fee": our_pkg,
+        "discounted_fee": our_pkg,
+        "offer_fee": our_pkg,
+        "our_year_wise_fee": our_yr,
+        "our_annual_fee": our_yr,
+        "discount_pct": disc_pct,
+        "discount_percent": disc_pct,
+        "discount_amount": disc_amt,
+        "eligibility": elig,
+        "notes": notes
+    })
+    return c
+
+
+def _vs_normalize_state(state_obj):
+    if not isinstance(state_obj, dict):
+        return {"academic_year": "2027-28", "colleges": [], "audit_logs": []}
+
+    state_obj["academic_year"] = "2027-28"
+    colleges = state_obj.get("colleges")
+    if not isinstance(colleges, list):
+        colleges = []
+        state_obj["colleges"] = colleges
+
+    for c_idx, col in enumerate(colleges):
+        if not isinstance(col, dict):
+            continue
+        col_id = str(col.get("id") or f"col_{c_idx + 1}")
+        col_name = str(col.get("name") or f"College {c_idx + 1}").strip()
+        col_stream = str(col.get("stream") or col.get("category") or "Engineering & Technology").strip()
+        img = str(col.get("image_url") or col.get("photo") or "").strip()
+
+        col["id"] = col_id
+        col["name"] = col_name
+        col["stream"] = col_stream
+        col["category"] = col_stream
+        col["academic_year"] = "2027-28"
+        if img:
+            col["image_url"] = img
+            col["photo"] = img
+
+        raw_courses = col.get("courses") if isinstance(col.get("courses"), list) else []
+        col["courses"] = [
+            _vs_normalize_course(rc, r_idx, col_stream)
+            for r_idx, rc in enumerate(raw_courses)
+        ]
+
+    state_obj["_sync_version"] = int(_vs_dt.now().timestamp() * 1000)
+    return state_obj
+
+
+def _vs_read_state():
+    st = None
+    if "load_state" in globals() and callable(globals()["load_state"]):
+        try:
+            st = globals()["load_state"]()
+        except Exception:
+            st = None
+    if not isinstance(st, dict) or not isinstance(st.get("colleges"), list):
+        for sf in _vs_all_state_files():
+            if _vs_os.path.exists(sf):
+                try:
+                    with open(sf, "r", encoding="utf-8") as f:
+                        st = _vs_json.load(f)
+                    if isinstance(st, dict) and isinstance(st.get("colleges"), list):
+                        break
+                except Exception:
+                    continue
+    if not isinstance(st, dict):
+        st = {"academic_year": "2027-28", "colleges": [], "audit_logs": []}
+    return _vs_normalize_state(st)
+
+
+def _vs_write_state(state_obj):
+    norm = _vs_normalize_state(state_obj)
+    if "save_state" in globals() and callable(globals()["save_state"]):
+        try:
+            globals()["save_state"](norm)
+        except Exception:
+            pass
+    for sf in _vs_all_state_files():
+        try:
+            parent = _vs_os.path.dirname(sf)
+            if parent and not _vs_os.path.exists(parent):
+                _vs_os.makedirs(parent, exist_ok=True)
+            with open(sf, "w", encoding="utf-8") as f:
+                _vs_json.dump(norm, f, indent=2, ensure_ascii=False)
+        except Exception:
+            continue
+    return norm
+
+
+# Automatically keep native /api/state & /api/admin/* endpoints normalized and cache-free
+@app.after_request
+def _vs_after_request_sync(response):
+    try:
+        path = request.path or ""
+        if path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Expires"] = "0"
+
+        if response.is_json and response.status_code < 400 and path.startswith("/api/"):
+            data = response.get_json(silent=True)
+            changed = False
+            if isinstance(data, dict):
+                if isinstance(data.get("colleges"), list):
+                    data = _vs_normalize_state(data)
+                    changed = True
+                elif isinstance(data.get("state"), dict) and isinstance(data["state"].get("colleges"), list):
+                    data["state"] = _vs_normalize_state(data["state"])
+                    changed = True
+
+                if changed and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+                    target_st = data if isinstance(data.get("colleges"), list) else data["state"]
+                    _vs_write_state(target_st)
+
+                if changed:
+                    response.set_data(_vs_json.dumps(data, ensure_ascii=False))
+    except Exception:
+        pass
+    return response
+
+
+def _vs_ocr_extract_amounts(text):
+    cleaned = text.replace(",", "").replace("₹", " ")
+    amounts = []
+    for m in _vs_re.finditer(r"(\d+(?:\.\d+)?)\s*(?:lakh|lakhs|lac|lacs|l)\b", cleaned.lower()):
+        val = round(float(m.group(1)) * 100000)
+        if val >= 5000 and val not in amounts:
+            amounts.append(val)
+    for m in _vs_re.finditer(r"(\d+(?:\.\d+)?)\s*k\b", cleaned.lower()):
+        val = round(float(m.group(1)) * 1000)
+        if val >= 5000 and val not in amounts:
+            amounts.append(val)
+    for m in _vs_re.finditer(r"(?:rs\.?|inr)?\s*\b(\d{5,8})\b", cleaned.lower()):
+        val = int(m.group(1))
+        if val not in (2024, 2025, 2026, 2027, 2028, 560011, 560094) and val >= 5000 and val not in amounts:
+            amounts.append(val)
+    return amounts
+
+
+def _vs_ocr_parse_lines(raw_text, default_stream="Engineering & Technology"):
+    courses = []
+    pending_name = ""
+    for raw_line in (raw_text or "").splitlines():
+        line = raw_line.strip()
+        if len(line) < 2:
+            continue
+        amounts = _vs_ocr_extract_amounts(line)
+        name_part = _vs_re.sub(r"(?:rs\.?|inr|₹)\s*[\d,\.]+(?:\s*(?:lakh|lakhs|lac|lacs|l|k))?", " ", line, flags=_vs_re.I)
+        name_part = _vs_re.sub(r"\b[\d,]{5,10}\b", " ", name_part)
+        name_part = _vs_re.sub(r"\b\d+(?:\.\d+)?\s*(?:lakh|lakhs|lac|lacs|l|k)\b", " ", name_part, flags=_vs_re.I)
+        name_part = _vs_re.sub(r"\b[1-6]\s*(?:year|years|yr|yrs)\b", " ", name_part, flags=_vs_re.I)
+        name_part = _vs_re.sub(r"(?:per\s*annum|p\.a\.?|/yr|/year|tuition|fee|fees|total|package|annual|yearly)", " ", name_part, flags=_vs_re.I)
+        name_part = _vs_re.sub(r"[\|\-\:\•\*\[\]\(\)/_]+", " ", name_part)
+        name_part = _vs_re.sub(r"\s{2,}", " ", name_part).strip(" .,-")
+
+        if not amounts:
+            if len(name_part) >= 3 and any(ch.isalpha() for ch in name_part):
+                pending_name = name_part
+            continue
+
+        if len(name_part) < 3 and pending_name:
+            name_part = pending_name
+            pending_name = ""
+        elif len(name_part) >= 3:
+            pending_name = ""
+        else:
+            name_part = f"Program Option {len(courses) + 1}"
+
+        years = 4
+        ym = _vs_re.search(r"\b([1-6])\s*(?:year|years|yr|yrs|y)\b", line.lower())
+        if ym:
+            years = int(ym.group(1))
+        elif any(k in name_part.lower() for k in ("m.tech", "mtech", "mba", "mca")):
+            years = 2
+
+        base_yr = float(amounts[0])
+        our_yr = float(amounts[1]) if len(amounts) > 1 and amounts[1] <= base_yr else base_yr
+
+        courses.append(_vs_normalize_course({
+            "name": name_part,
+            "stream": default_stream,
+            "duration_years": years,
+            "year_wise_fee": round(base_yr),
+            "total_package": round(base_yr * years),
+            "our_total_package": round(our_yr * years),
+            "eligibility": "10+2 PCM (Min 45%) | Management Quota",
+            "notes": "Extracted via Admin OCR Studio"
+        }, len(courses), default_stream))
+    return courses
+
+
+@app.route("/api/sync/state", methods=["GET"])
+def api_sync_state():
+    st = _vs_read_state()
+    return jsonify({"ok": True, "state": st})
+
+
+@app.route("/api/admin/ocr/colleges", methods=["GET"])
+def api_admin_ocr_colleges():
+    st = _vs_read_state()
+    return jsonify({"ok": True, "colleges": st.get("colleges", []), "state": st})
+
+
+@app.route("/api/admin/ocr/preview", methods=["POST"])
+def api_admin_ocr_preview():
+    payload = request.get_json(silent=True) or {}
+    raw_text = payload.get("raw_text") or ""
+    college_id = str(payload.get("college_id") or "")
+    st = _vs_read_state()
+    col = next((c for c in st.get("colleges", []) if str(c.get("id")) == college_id), None)
+    default_stream = col.get("stream", "Engineering & Technology") if col else "Engineering & Technology"
+    parsed = _vs_ocr_parse_lines(raw_text, default_stream)
+    return jsonify({
+        "ok": True,
+        "default_fee_mode": "year_wise",
+        "college_id": college_id,
+        "courses": parsed,
+        "count": len(parsed)
+    })
+
+
+@app.route("/api/admin/ocr/publish", methods=["POST"])
+def api_admin_ocr_publish():
+    payload = request.get_json(silent=True) or {}
+    college_id = str(payload.get("college_id") or "").strip()
+    college_meta = payload.get("college_meta") or {}
+    fee_mode = (payload.get("fee_mode") or "year_wise").strip().lower()
+    merge_mode = (payload.get("merge_mode") or "merge").strip().lower()
+    rows = payload.get("courses") or []
+
+    if not rows:
+        return jsonify({"ok": False, "error": "Add at least one course row before publishing."}), 400
+
+    state = _vs_read_state()
+    colleges = state.setdefault("colleges", [])
+    target = None
+
+    if college_id == "__new__":
+        cname = str(college_meta.get("name") or payload.get("custom_college_name") or "").strip()
+        if not cname:
+            return jsonify({"ok": False, "error": "Enter the new college name before publishing."}), 400
+        target = {
+            "id": f"col_{int(_vs_dt.now().timestamp())}",
+            "name": cname,
+            "short_name": cname.split()[0].upper(),
+            "location": str(college_meta.get("location") or "Bengaluru, Karnataka").strip(),
+            "stream": str(college_meta.get("stream") or "Engineering & Technology").strip(),
+            "academic_year": "2027-28",
+            "rating": float(college_meta.get("rating") or 4.5),
+            "image_url": str(college_meta.get("image_url") or "/static/images/colleges/rvce.svg").strip(),
+            "placement_highlight": str(college_meta.get("placement_highlight") or "2027-28 Admissions Open").strip(),
+            "courses": []
+        }
+        colleges.append(target)
+    else:
+        target = next((c for c in colleges if str(c.get("id")) == college_id), None)
+        if not target and colleges:
+            target = colleges[0]
+
+    if not target:
+        return jsonify({"ok": False, "error": "Select a target college or create a new one."}), 404
+
+    for k in ("name", "stream", "location", "image_url", "placement_highlight"):
+        if college_meta.get(k) not in (None, ""):
+            target[k] = str(college_meta[k]).strip()
+    if college_meta.get("rating") not in (None, ""):
+        try:
+            target["rating"] = float(college_meta["rating"])
+        except Exception:
+            pass
+
+    default_stream = target.get("stream") or "Engineering & Technology"
+    norm_rows = [_vs_normalize_course(r, i, default_stream) for i, r in enumerate(rows)]
+
+    if merge_mode == "replace":
+        target["courses"] = norm_rows
+    else:
+        existing = target.get("courses", [])
+        by_name = {str(c.get("name", "")).strip().lower(): i for i, c in enumerate(existing)}
+        for nc in norm_rows:
+            key = nc["name"].lower()
+            if key in by_name:
+                nc["id"] = existing[by_name[key]].get("id") or nc["id"]
+                existing[by_name[key]] = nc
+            else:
+                existing.append(nc)
+        target["courses"] = existing
+
+    logs = state.setdefault("audit_logs", [])
+    logs.insert(0, {
+        "timestamp": _vs_dt.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "actor": "Admin OCR Studio",
+        "action": f"Synced {len(norm_rows)} OCR courses ({fee_mode}) to {target.get('name')}"
+    })
+    state["audit_logs"] = logs[:200]
+    saved_state = _vs_write_state(state)
+    saved_col = next((c for c in saved_state["colleges"] if str(c.get("id")) == str(target.get("id"))), target)
+
+    return jsonify({
+        "ok": True,
+        "message": f"Synced {len(norm_rows)} courses to {saved_col.get('name')} across User Dashboard & Admin Panel.",
+        "college": saved_col,
+        "state": saved_state
+    })
+
+
+@app.route("/api/admin/colleges/update-offer", methods=["POST"])
+def api_admin_colleges_update_offer():
+    payload = request.get_json(silent=True) or {}
+    college_id = str(payload.get("college_id") or "").strip()
+    updated_college = payload.get("college") or {}
+
+    state = _vs_read_state()
+    colleges = state.get("colleges", [])
+    idx = next((i for i, c in enumerate(colleges) if str(c.get("id")) == college_id), -1)
+
+    if idx < 0 and college_id == "__new__":
+        new_col = {
+            "id": f"col_{int(_vs_dt.now().timestamp())}",
+            "name": str(updated_college.get("name") or "New Engineering College").strip(),
+            "location": str(updated_college.get("location") or "Bengaluru, Karnataka").strip(),
+            "stream": str(updated_college.get("stream") or "Engineering & Technology").strip(),
+            "rating": float(updated_college.get("rating") or 4.5),
+            "image_url": str(updated_college.get("image_url") or "/static/images/colleges/rvce.svg").strip(),
+            "placement_highlight": str(updated_college.get("placement_highlight") or "2027-28 Admissions Open").strip(),
+            "courses": updated_college.get("courses") or []
+        }
+        colleges.append(new_col)
+        idx = len(colleges) - 1
+    elif idx < 0:
+        return jsonify({"ok": False, "error": "College not found."}), 404
+
+    col = colleges[idx]
+    for k in ("name", "location", "stream", "rating", "image_url", "placement_highlight", "description"):
+        if k in updated_college and updated_college[k] not in (None, ""):
+            col[k] = updated_college[k]
+    if "image_url" in updated_college and updated_college["image_url"]:
+        col["photo"] = updated_college["image_url"]
+
+    default_stream = col.get("stream") or "Engineering & Technology"
+    col["courses"] = [
+        _vs_normalize_course(r, c_idx, default_stream)
+        for c_idx, r in enumerate(updated_college.get("courses") or [])
+    ]
+    colleges[idx] = col
+
+    logs = state.setdefault("audit_logs", [])
+    logs.insert(0, {
+        "timestamp": _vs_dt.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "actor": "Admin Unified Sync",
+        "action": f"Updated courses & offer prices for {col.get('name')}"
+    })
+    state["audit_logs"] = logs[:200]
+
+    saved_state = _vs_write_state(state)
+    saved_col = next((c for c in saved_state["colleges"] if str(c.get("id")) == str(col.get("id"))), col)
+    return jsonify({
+        "ok": True,
+        "message": f"Saved & synced all courses and prices for {saved_col.get('name')}!",
+        "college": saved_col,
+        "state": saved_state
+    })
+# === END VASISTA_FULL_SYNC_V5 ===
+
+if __name__ == "__main__":
+    if not os.environ.get("VERCEL"):
+        threading.Timer(1.2, lambda: webbrowser.open("http://127.0.0.1:5000")).start()
+    app.run(debug=False, port=5000)
