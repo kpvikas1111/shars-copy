@@ -18,6 +18,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_DATA_DIR = os.path.join(BASE_DIR, "data")
 REPO_DB_PATH = os.path.join(REPO_DATA_DIR, "one_to_one_tickets.db")
 REPO_STATE_PATH = os.path.join(REPO_DATA_DIR, "portal_state.json")
+REPO_CATALOG_PATH = os.path.join(REPO_DATA_DIR, "catalog.json")
 ROOT_STATE_PATH = os.path.join(BASE_DIR, "portal_state.json")
 VAULT_SEED_PATH = os.path.join(BASE_DIR, "vault_seed.json")
 SECRET_KEY_PATH = os.path.join(REPO_DATA_DIR, ".ticket_hmac_secret")
@@ -34,27 +35,30 @@ def _get_writable_paths():
         with open(probe, "w", encoding="utf-8") as f:
             f.write("ok")
         os.remove(probe)
-        return REPO_DB_PATH, REPO_STATE_PATH, SECRET_KEY_PATH
+        return REPO_DB_PATH, REPO_STATE_PATH, REPO_CATALOG_PATH, SECRET_KEY_PATH
     except Exception:
         tmp_dir = "/tmp/vcs_tickets_secure"
         os.makedirs(tmp_dir, exist_ok=True)
         tmp_db = os.path.join(tmp_dir, "one_to_one_tickets.db")
         tmp_state = os.path.join(tmp_dir, "portal_state.json")
+        tmp_cat = os.path.join(tmp_dir, "catalog.json")
         tmp_secret = os.path.join(tmp_dir, ".ticket_hmac_secret")
-        if os.path.isfile(REPO_DB_PATH) and not os.path.isfile(tmp_db):
-            shutil.copy2(REPO_DB_PATH, tmp_db)
-        if os.path.isfile(REPO_STATE_PATH) and not os.path.isfile(tmp_state):
-            shutil.copy2(REPO_STATE_PATH, tmp_state)
-        if os.path.isfile(SECRET_KEY_PATH) and not os.path.isfile(tmp_secret):
-            shutil.copy2(SECRET_KEY_PATH, tmp_secret)
-        return tmp_db, tmp_state, tmp_secret
+        for src, dst in (
+            (REPO_DB_PATH, tmp_db),
+            (REPO_STATE_PATH, tmp_state),
+            (REPO_CATALOG_PATH, tmp_cat),
+            (SECRET_KEY_PATH, tmp_secret),
+        ):
+            if os.path.isfile(src) and not os.path.isfile(dst):
+                shutil.copy2(src, dst)
+        return tmp_db, tmp_state, tmp_cat, tmp_secret
 
 
 def get_signing_secret():
     env_secret = os.environ.get("VCS_TICKET_SECRET", "").strip()
     if len(env_secret) >= 32:
         return env_secret.encode("utf-8")
-    _, _, secret_path = _get_writable_paths()
+    _, _, _, secret_path = _get_writable_paths()
     with _LOCK:
         if os.path.isfile(secret_path):
             try:
@@ -116,7 +120,7 @@ def compute_ticket_integrity(ticket_row, msg_count=0):
     return hmac.new(get_signing_secret(), canonical, hashlib.sha256).hexdigest()[:24]
 
 
-def check_rate_limit(bucket_key, max_hits=30, window_seconds=60):
+def check_rate_limit(bucket_key, max_hits=40, window_seconds=60):
     now = time.time()
     with _LOCK:
         hits = [t for t in _RATE_BUCKETS.get(bucket_key, []) if (now - t) < window_seconds]
@@ -157,7 +161,7 @@ def _now_iso():
 
 
 def _connect():
-    db_path, _, _ = _get_writable_paths()
+    db_path, _, _, _ = _get_writable_paths()
     conn = sqlite3.connect(db_path, timeout=15, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     try:
@@ -244,7 +248,6 @@ def init_tickets_db():
 
 
 def _backfill_legacy_threads(conn):
-    """Ensure every existing ticket has its initial notes/admin_reply represented in vcs_ticket_messages."""
     tickets = conn.execute("SELECT * FROM vcs_tickets").fetchall()
     for t in tickets:
         code = t["ticket_code"]
@@ -362,7 +365,7 @@ def _upsert_external_record(conn, d, fallback_idx):
 
 def _harvest_all_sources(conn):
     global _LAST_SCAN_SIG
-    _, state_path, _ = _get_writable_paths()
+    _, state_path, _, _ = _get_writable_paths()
     json_files = [p for p in (state_path, REPO_STATE_PATH, ROOT_STATE_PATH, VAULT_SEED_PATH) if os.path.isfile(p)]
 
     sig_parts = [f"{p}:{os.path.getmtime(p)}" for p in json_files]
@@ -407,7 +410,7 @@ def _harvest_all_sources(conn):
 
 def _mirror_to_json(all_tickets):
     global _LAST_SCAN_SIG
-    _, state_path, _ = _get_writable_paths()
+    _, state_path, _, _ = _get_writable_paths()
     enriched = []
     for t in all_tickets:
         row = dict(t)
@@ -537,7 +540,6 @@ def create_ticket(payload):
 
 
 def append_ticket_reply(ticket_id, message_text, sender_role, owner_mobile=None):
-    """Append a live reply from either 'client' (verified owner mobile) or 'admin'."""
     init_tickets_db()
     clean_msg = sanitize_text(message_text, 600)
     if not clean_msg:
@@ -743,3 +745,127 @@ def delete_ticket_admin(ticket_id):
             return cur.rowcount > 0, rev
         finally:
             conn.close()
+
+
+# --- Modular Portal Settings & Catalog Sync (Synced with User Dashboard) ---
+
+def get_portal_modules():
+    _, state_path, cat_path, _ = _get_writable_paths()
+    state = {}
+    catalog = {}
+    for p in (state_path, REPO_STATE_PATH):
+        if os.path.isfile(p):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    state = json.load(f)
+                break
+            except Exception:
+                pass
+    for p in (cat_path, REPO_CATALOG_PATH):
+        if os.path.isfile(p):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    catalog = json.load(f)
+                break
+            except Exception:
+                pass
+
+    colleges = []
+    if isinstance(catalog, dict) and isinstance(catalog.get("colleges"), list):
+        colleges = catalog["colleges"]
+    elif isinstance(state, dict) and isinstance(state.get("colleges"), list):
+        colleges = state["colleges"]
+
+    settings = state.get("portal_settings") if isinstance(state.get("portal_settings"), dict) else {}
+    merged_settings = {
+        "announcement": sanitize_text(settings.get("announcement") or state.get("announcement") or "2026 Management Quota & Direct Admissions Open — Jayanagar & Sanjaynagar Offices", 240),
+        "whatsapp": normalize_mobile(settings.get("whatsapp") or state.get("whatsapp") or "8431825871") or "8431825871",
+        "jayanagar_address": sanitize_text(settings.get("jayanagar_address") or "Jayanagar 4th Block, Near Jayanagar Metro Station, Bengaluru", 180),
+        "sanjaynagar_address": sanitize_text(settings.get("sanjaynagar_address") or "Sanjaynagar Main Road, Near RMV 2nd Stage, Bengaluru", 180),
+        "office_hours": sanitize_text(settings.get("office_hours") or "Mon - Sun: 09:30 AM - 07:30 PM", 80),
+    }
+
+    return {
+        "settings": merged_settings,
+        "colleges": colleges,
+        "rev": get_sync_rev(),
+    }
+
+
+def save_portal_modules(payload):
+    _, state_path, cat_path, _ = _get_writable_paths()
+    with _LOCK:
+        state = {}
+        for p in (state_path, REPO_STATE_PATH):
+            if os.path.isfile(p):
+                try:
+                    with open(p, "r", encoding="utf-8") as f:
+                        state = json.load(f)
+                    break
+                except Exception:
+                    pass
+        if not isinstance(state, dict):
+            state = {}
+
+        if isinstance(payload.get("settings"), dict):
+            s = payload["settings"]
+            clean_s = {
+                "announcement": sanitize_text(s.get("announcement") or "", 240),
+                "whatsapp": normalize_mobile(s.get("whatsapp") or "8431825871") or "8431825871",
+                "jayanagar_address": sanitize_text(s.get("jayanagar_address") or "", 180),
+                "sanjaynagar_address": sanitize_text(s.get("sanjaynagar_address") or "", 180),
+                "office_hours": sanitize_text(s.get("office_hours") or "", 80),
+            }
+            state["portal_settings"] = clean_s
+            state["announcement"] = clean_s["announcement"]
+            state["whatsapp"] = clean_s["whatsapp"]
+
+        if isinstance(payload.get("colleges"), list):
+            clean_cols = []
+            for idx, c in enumerate(payload["colleges"], start=1):
+                if not isinstance(c, dict):
+                    continue
+                name = sanitize_text(c.get("name") or c.get("title") or "", 120)
+                if not name:
+                    continue
+                clean_cols.append({
+                    "id": sanitize_text(c.get("id") or f"col-{idx}", 40),
+                    "name": name,
+                    "location": sanitize_text(c.get("location") or "Bengaluru", 80),
+                    "courses": sanitize_text(c.get("courses") or c.get("course") or "B.E. / B.Tech", 120),
+                    "package_fee": sanitize_text(c.get("package_fee") or c.get("fee") or "", 60),
+                    "discount": sanitize_text(c.get("discount") or "", 40),
+                    "visible": bool(c.get("visible", True)),
+                })
+            state["colleges"] = clean_cols
+            for cp in {cat_path, REPO_CATALOG_PATH}:
+                try:
+                    cat_obj = {}
+                    if os.path.isfile(cp):
+                        with open(cp, "r", encoding="utf-8") as f:
+                            cat_obj = json.load(f)
+                    if not isinstance(cat_obj, dict):
+                        cat_obj = {}
+                    cat_obj["colleges"] = clean_cols
+                    os.makedirs(os.path.dirname(cp), exist_ok=True)
+                    with open(cp, "w", encoding="utf-8") as f:
+                        json.dump(cat_obj, f, indent=2, ensure_ascii=False)
+                except Exception:
+                    pass
+
+        for sp in {state_path, REPO_STATE_PATH}:
+            try:
+                os.makedirs(os.path.dirname(sp), exist_ok=True)
+                with open(sp, "w", encoding="utf-8") as f:
+                    json.dump(state, f, indent=2, ensure_ascii=False)
+            except Exception:
+                pass
+
+        conn = _connect()
+        try:
+            _bump_rev(conn)
+            conn.commit()
+        finally:
+            conn.close()
+
+        return get_portal_modules()

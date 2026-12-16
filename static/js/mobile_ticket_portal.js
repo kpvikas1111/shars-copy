@@ -805,3 +805,35 @@
     }, 1500);
   });
 })();
+
+// __VCS_PORTAL_MODULE_SYNC__
+(function () {
+  async function syncPortalSettingsToUserUi() {
+    try {
+      const res = await fetch("/api/portal-modules?_t=" + Date.now(), { cache: "no-store" });
+      const data = await res.json();
+      if (!data || !data.ok || !data.settings) return;
+      const s = data.settings;
+      if (s.announcement) {
+        document.querySelectorAll("[data-vcs-announcement], .announcement-bar, .top-banner").forEach((el) => {
+          el.textContent = s.announcement;
+        });
+      }
+      if (s.whatsapp) {
+        document.querySelectorAll("a[href*='wa.me/']").forEach((a) => {
+          a.href = a.href.replace(/wa\.me\/91\d{10}/, "wa.me/91" + s.whatsapp);
+        });
+      }
+    } catch (_) {}
+  }
+
+  if (typeof BroadcastChannel !== "undefined") {
+    const modBc = new BroadcastChannel("vcs_tickets_live_sync");
+    modBc.onmessage = (ev) => {
+      if (ev && ev.data && ev.data.type === "portal_updated") {
+        syncPortalSettingsToUserUi();
+      }
+    };
+  }
+  window.addEventListener("DOMContentLoaded", syncPortalSettingsToUserUi);
+})();

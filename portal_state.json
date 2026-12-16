@@ -273,6 +273,16 @@
   "_sync_version": 1797400778127,
   "audit_logs": [
     {
+      "timestamp": "2026-12-16 12:15:38",
+      "actor": "External Master Vault",
+      "action": "Synced Vault to Runtime State (1 visible / 3 total colleges synced)"
+    },
+    {
+      "timestamp": "2026-12-16 12:05:05",
+      "actor": "External Master Vault",
+      "action": "Synced Vault to Runtime State (1 visible / 3 total colleges synced)"
+    },
+    {
       "timestamp": "2026-12-16 12:04:41",
       "actor": "External Master Vault",
       "action": "Synced Vault to Runtime State (1 visible / 3 total colleges synced)"
