@@ -8,6 +8,7 @@
   let allTickets = [];
   let filterStatus = "ALL";
   let searchQuery = "";
+  let showAddForm = false;
   let currentRev = 0;
   let lastHash = "";
   let isSyncing = false;
@@ -127,7 +128,7 @@
         border-radius: 10px;
         padding: 8px 12px;
         font-size: 13px;
-        min-width: 250px;
+        min-width: 240px;
         outline: none;
       }
       .vcs-adm-search:focus { border-color: #d4af37; }
@@ -226,6 +227,29 @@
       </button>
     `).join("");
 
+    const addFormHtml = showAddForm ? `
+      <div style="background:#1e293b;border:1px solid #d4af37;border-radius:12px;padding:14px;margin-bottom:14px;">
+        <div style="font-size:13.5px;font-weight:800;color:#fde68a;margin-bottom:10px;">+ Create Ticket for Student Mobile Number</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-bottom:8px;">
+          <input id="vcsAdmNewMobile" class="vcs-adm-inp" type="tel" placeholder="10-Digit Mobile *" />
+          <input id="vcsAdmNewName" class="vcs-adm-inp" type="text" placeholder="Student Name *" />
+          <select id="vcsAdmNewBranch" class="vcs-adm-sel">
+            <option value="Jayanagar (Near Metro Station)">Jayanagar Office</option>
+            <option value="Sanjaynagar Office">Sanjaynagar Office</option>
+            <option value="Online 1-to-1 Call">Online 1-to-1 Call</option>
+          </select>
+          <input id="vcsAdmNewCollege" class="vcs-adm-inp" type="text" placeholder="College (e.g. BMSIT, RVCE)" />
+          <input id="vcsAdmNewCourse" class="vcs-adm-inp" type="text" placeholder="Course (e.g. CSE)" />
+          <input id="vcsAdmNewDate" class="vcs-adm-inp" type="date" />
+          <input id="vcsAdmNewSlot" class="vcs-adm-inp" type="text" placeholder="Time Slot (e.g. 11:30 AM)" />
+        </div>
+        <div style="display:flex;gap:8px;">
+          <input id="vcsAdmNewNotes" class="vcs-adm-inp" type="text" placeholder="Initial notes / counselling details..." />
+          <button type="button" id="vcsAdmCreateSubmit" class="vcs-adm-save" style="white-space:nowrap;">Create &amp; Sync</button>
+        </div>
+      </div>
+    ` : "";
+
     const cardsHtml = filtered.length === 0
       ? `<div style="grid-column:1/-1;text-align:center;padding:24px;color:#94a3b8;background:#1e293b;border-radius:12px;">No tickets match the current filter.</div>`
       : filtered.map((t) => `
@@ -288,15 +312,17 @@
             <span>🔒 E2E Protected Ticketing &amp; Office-Visit Queue</span>
           </div>
           <div style="font-size:12px;color:#94a3b8;margin-top:2px;">
-            CSRF-protected &amp; SHA-256 signed. Changes sync immediately to the student's mobile-number dashboard.
+            All old and current tickets synced live with the User Dashboard mobile lookup card.
           </div>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           <input id="vcs-adm-search-inp" class="vcs-adm-search" type="search" value="${esc(searchQuery)}" placeholder="Search mobile, name, ticket ID..." />
+          <button type="button" class="vcs-adm-save" id="vcs-adm-toggle-add">+ New Ticket</button>
           <button type="button" class="vcs-adm-pill" id="vcs-adm-refresh-btn">↻ Sync</button>
         </div>
       </div>
 
+      ${addFormHtml}
       <div class="vcs-adm-kpis" style="margin-bottom:14px;">${pillsHtml}</div>
       <div class="vcs-adm-grid">${cardsHtml}</div>
     `;
@@ -310,6 +336,43 @@
         if (restored) {
           restored.focus();
           restored.setSelectionRange(restored.value.length, restored.value.length);
+        }
+      });
+    }
+
+    document.getElementById("vcs-adm-toggle-add").addEventListener("click", () => {
+      showAddForm = !showAddForm;
+      renderDesk();
+    });
+
+    const createSubmit = document.getElementById("vcsAdmCreateSubmit");
+    if (createSubmit) {
+      createSubmit.addEventListener("click", async () => {
+        createSubmit.disabled = true;
+        createSubmit.textContent = "Creating...";
+        const payload = {
+          mobile: document.getElementById("vcsAdmNewMobile").value,
+          name: document.getElementById("vcsAdmNewName").value,
+          branch: document.getElementById("vcsAdmNewBranch").value,
+          college: document.getElementById("vcsAdmNewCollege").value,
+          course: document.getElementById("vcsAdmNewCourse").value,
+          visit_date: document.getElementById("vcsAdmNewDate").value,
+          visit_slot: document.getElementById("vcsAdmNewSlot").value,
+          notes: document.getElementById("vcsAdmNewNotes").value
+        };
+        const res = await fetch("/api/tickets", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": getAdminCsrf() },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) {
+          showAddForm = false;
+          broadcastSync();
+          await loadAllTickets(true);
+        } else {
+          createSubmit.disabled = false;
+          createSubmit.textContent = "Create & Sync";
         }
       });
     }
@@ -385,6 +448,6 @@
     loadAllTickets(true);
     setInterval(() => {
       if (!document.hidden) loadAllTickets(false);
-    }, 3000);
+    }, 2500);
   });
 })();

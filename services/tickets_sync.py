@@ -12,16 +12,19 @@ from datetime import datetime, timezone
 
 _LOCK = threading.RLock()
 _RATE_BUCKETS = {}
-_LAST_JSON_MTIME = 0.0
+_LAST_SCAN_SIG = ""
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_DATA_DIR = os.path.join(BASE_DIR, "data")
 REPO_DB_PATH = os.path.join(REPO_DATA_DIR, "one_to_one_tickets.db")
 REPO_STATE_PATH = os.path.join(REPO_DATA_DIR, "portal_state.json")
 ROOT_STATE_PATH = os.path.join(BASE_DIR, "portal_state.json")
+VAULT_SEED_PATH = os.path.join(BASE_DIR, "vault_seed.json")
 SECRET_KEY_PATH = os.path.join(REPO_DATA_DIR, ".ticket_hmac_secret")
 
 ALLOWED_STATUSES = ("Pending", "Confirmed", "Rescheduled", "Completed", "Cancelled")
+PHONE_KEYS = ("mobile", "phone", "phone_number", "mobile_number", "whatsapp", "student_phone", "student_mobile", "contact", "contact_number")
+CODE_KEYS = ("ticket_code", "ticket_id", "id", "code", "reference_id", "booking_id")
 
 
 def _get_writable_paths():
@@ -70,8 +73,6 @@ def get_signing_secret():
         return new_secret.encode("utf-8")
 
 
-# --- Cryptographic Session Tokens & Ticket Integrity ---
-
 def sign_token(payload_dict, ttl_seconds=86400 * 7):
     data = dict(payload_dict)
     data["exp"] = int(time.time()) + int(ttl_seconds)
@@ -114,9 +115,7 @@ def compute_ticket_integrity(ticket_row):
     return hmac.new(get_signing_secret(), canonical, hashlib.sha256).hexdigest()[:24]
 
 
-# --- Rate Limiting & Input Sanitization ---
-
-def check_rate_limit(bucket_key, max_hits=15, window_seconds=60):
+def check_rate_limit(bucket_key, max_hits=25, window_seconds=60):
     now = time.time()
     with _LOCK:
         hits = [t for t in _RATE_BUCKETS.get(bucket_key, []) if (now - t) < window_seconds]
@@ -142,11 +141,10 @@ def is_valid_mobile(mobile):
     return bool(re.match(r"^[6-9]\d{9}$", m))
 
 
-def sanitize_text(value, max_len=200):
+def sanitize_text(value, max_len=240):
     if value is None:
         return ""
     s = str(value)
-    # Strip HTML tags and null/control characters to prevent Stored XSS
     s = re.sub(r"<[^>]*>", "", s)
     s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", s)
     s = re.sub(r"\s+", " ", s).strip()
@@ -180,7 +178,7 @@ def get_sync_rev():
     with _LOCK:
         conn = _connect()
         try:
-            _absorb_json_tickets(conn)
+            _harvest_all_sources(conn)
             row = conn.execute("SELECT v FROM vcs_sync_meta WHERE k = 'rev'").fetchone()
             return int(row["v"]) if row else 1
         finally:
@@ -217,90 +215,167 @@ def init_tickets_db():
                     updated_at TEXT NOT NULL
                 )
             """)
-            # Schema migration if integrity_hash column wasn't present on older DBs
             cols = [c[1] for c in conn.execute("PRAGMA table_info(vcs_tickets)").fetchall()]
             if "integrity_hash" not in cols:
                 conn.execute("ALTER TABLE vcs_tickets ADD COLUMN integrity_hash TEXT DEFAULT ''")
 
             conn.execute("CREATE INDEX IF NOT EXISTS idx_vcs_tickets_mobile ON vcs_tickets(mobile)")
             conn.commit()
-            _absorb_json_tickets(conn)
+            _harvest_all_sources(conn)
         finally:
             conn.close()
 
 
-def _absorb_json_tickets(conn):
-    """Sync any tickets created via native shars routes into SQLite (O(1) mtime-guarded)."""
-    global _LAST_JSON_MTIME
+def _extract_ticket_dicts_recursive(node, found):
+    if isinstance(node, list):
+        for item in node:
+            _extract_ticket_dicts_recursive(item, found)
+    elif isinstance(node, dict):
+        has_phone = any(k in node and normalize_mobile(node.get(k)) for k in PHONE_KEYS)
+        looks_like_ticket = has_phone and (
+            any(k in node for k in CODE_KEYS) or
+            any(k in node for k in ("visit_date", "visit_slot", "slot", "date", "status", "student_name", "name", "branch", "office", "notes", "query"))
+        )
+        if looks_like_ticket:
+            found.append(node)
+        for v in node.values():
+            if isinstance(v, (dict, list)):
+                _extract_ticket_dicts_recursive(v, found)
+
+
+def _normalize_status_val(raw_st):
+    s = sanitize_text(raw_st or "Pending", 30).lower()
+    if s in ("confirmed", "approved", "accepted", "scheduled"):
+        return "Confirmed"
+    if s in ("rescheduled", "shifted", "moved"):
+        return "Rescheduled"
+    if s in ("completed", "closed", "done", "visited", "resolved"):
+        return "Completed"
+    if s in ("cancelled", "canceled", "rejected"):
+        return "Cancelled"
+    return "Pending"
+
+
+def _upsert_external_record(conn, d, fallback_idx):
+    mob = ""
+    for pk in PHONE_KEYS:
+        if d.get(pk):
+            cand = normalize_mobile(d.get(pk))
+            if is_valid_mobile(cand):
+                mob = cand
+                break
+    if not mob:
+        return False
+
+    raw_code = ""
+    for ck in CODE_KEYS:
+        val = str(d.get(ck) or "").strip()
+        if val and not val.isdigit():
+            raw_code = sanitize_text(val, 40)
+            break
+    if not raw_code:
+        num_id = str(d.get("id") or "").strip()
+        raw_code = f"TKT-2026-{num_id}" if num_id.isdigit() else f"TKT-OLD-{mob[-4:]}-{fallback_idx}"
+
+    now = _now_iso()
+    name = sanitize_text(d.get("name") or d.get("student_name") or d.get("full_name") or "Student", 80) or "Student"
+    college = sanitize_text(d.get("college") or d.get("preferred_college") or d.get("institute") or "", 120)
+    course = sanitize_text(d.get("course") or d.get("preferred_course") or d.get("program") or "", 80)
+    branch = sanitize_text(d.get("branch") or d.get("office") or d.get("center") or "Jayanagar (Near Metro Station)", 80)
+    visit_date = sanitize_text(d.get("visit_date") or d.get("date") or d.get("preferred_date") or "", 30)
+    visit_slot = sanitize_text(d.get("visit_slot") or d.get("slot") or d.get("time_slot") or d.get("time") or "", 40)
+    notes = sanitize_text(d.get("notes") or d.get("query") or d.get("message") or d.get("remarks") or "", 600)
+    admin_reply = sanitize_text(d.get("admin_reply") or d.get("reply") or d.get("admin_note") or d.get("counsellor_note") or "", 600)
+    status = _normalize_status_val(d.get("status"))
+    created_at = sanitize_text(d.get("created_at") or d.get("timestamp") or now, 32)
+    updated_at = sanitize_text(d.get("updated_at") or created_at, 32)
+
+    existing = conn.execute("SELECT * FROM vcs_tickets WHERE ticket_code = ?", (raw_code,)).fetchone()
+    if existing is None:
+        ihash = compute_ticket_integrity({
+            "ticket_code": raw_code,
+            "mobile": mob,
+            "name": name,
+            "branch": branch,
+            "visit_date": visit_date,
+            "visit_slot": visit_slot,
+            "status": status,
+            "admin_reply": admin_reply,
+        })
+        conn.execute("""
+            INSERT INTO vcs_tickets
+            (ticket_code, mobile, name, college, course, branch, visit_date, visit_slot, notes, admin_reply, status, integrity_hash, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (raw_code, mob, name, college, course, branch, visit_date, visit_slot, notes, admin_reply, status, ihash, created_at, updated_at))
+        return True
+
+    # If external source updated status or reply, sync into SQLite
+    ex = dict(existing)
+    if (admin_reply and not ex.get("admin_reply")) or (status != "Pending" and ex.get("status") == "Pending"):
+        new_reply = admin_reply or ex.get("admin_reply", "")
+        new_status = status if status != "Pending" else ex.get("status", "Pending")
+        ex["admin_reply"] = new_reply
+        ex["status"] = new_status
+        ihash = compute_ticket_integrity(ex)
+        conn.execute(
+            "UPDATE vcs_tickets SET status = ?, admin_reply = ?, integrity_hash = ?, updated_at = ? WHERE ticket_code = ?",
+            (new_status, new_reply, ihash, _now_iso(), raw_code)
+        )
+        return True
+    return False
+
+
+def _harvest_all_sources(conn):
+    """Ingest all old & current tickets from legacy SQLite tables and JSON state files."""
+    global _LAST_SCAN_SIG
     _, state_path, _ = _get_writable_paths()
-    candidate_paths = [p for p in (state_path, REPO_STATE_PATH, ROOT_STATE_PATH) if os.path.isfile(p)]
-    if not candidate_paths:
+    json_files = [p for p in (state_path, REPO_STATE_PATH, ROOT_STATE_PATH, VAULT_SEED_PATH) if os.path.isfile(p)]
+
+    sig_parts = [f"{p}:{os.path.getmtime(p)}" for p in json_files]
+    tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+    sig_parts.append(f"tables:{','.join(sorted(tables))}")
+    scan_sig = "|".join(sig_parts)
+
+    if scan_sig == _LAST_SCAN_SIG:
         return
 
-    newest_mtime = max(os.path.getmtime(p) for p in candidate_paths)
-    if newest_mtime <= _LAST_JSON_MTIME:
-        return
+    changed = False
 
-    inserted_any = False
-    for p in candidate_paths:
+    # 1. Harvest from any other SQLite tables in the same DB (e.g. one_to_one_tickets, bookings, etc.)
+    for tbl in tables:
+        if tbl in ("vcs_tickets", "vcs_sync_meta", "sqlite_sequence"):
+            continue
         try:
-            with open(p, "r", encoding="utf-8") as f:
-                st = json.load(f)
-            if not isinstance(st, dict):
-                continue
-            raw_list = []
-            for key in ("one_to_one_tickets", "tickets", "bookings", "appointments"):
-                if isinstance(st.get(key), list):
-                    raw_list.extend(st[key])
-            for idx, item in enumerate(raw_list, start=1):
-                if not isinstance(item, dict):
-                    continue
-                mob = normalize_mobile(item.get("mobile") or item.get("phone") or item.get("student_phone") or "")
-                if not is_valid_mobile(mob):
-                    continue
-                code = sanitize_text(item.get("ticket_code") or item.get("ticket_id") or item.get("code") or f"TKT-2026-{1000 + idx}", 40)
-                now = _now_iso()
-                row_data = {
-                    "ticket_code": code,
-                    "mobile": mob,
-                    "name": sanitize_text(item.get("name") or item.get("student_name") or "Student", 80) or "Student",
-                    "college": sanitize_text(item.get("college") or item.get("preferred_college") or "", 120),
-                    "course": sanitize_text(item.get("course") or item.get("preferred_course") or "", 80),
-                    "branch": sanitize_text(item.get("branch") or item.get("office") or "Jayanagar (Near Metro Station)", 80),
-                    "visit_date": sanitize_text(item.get("visit_date") or item.get("date") or "", 30),
-                    "visit_slot": sanitize_text(item.get("visit_slot") or item.get("slot") or "", 40),
-                    "notes": sanitize_text(item.get("notes") or item.get("query") or item.get("message") or "", 600),
-                    "admin_reply": sanitize_text(item.get("admin_reply") or item.get("reply") or "", 600),
-                    "status": sanitize_text(item.get("status") or "Pending", 24),
-                }
-                if row_data["status"] not in ALLOWED_STATUSES:
-                    row_data["status"] = "Pending"
-                ihash = compute_ticket_integrity(row_data)
-                cur = conn.execute("""
-                    INSERT OR IGNORE INTO vcs_tickets
-                    (ticket_code, mobile, name, college, course, branch, visit_date, visit_slot, notes, admin_reply, status, integrity_hash, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    row_data["ticket_code"], row_data["mobile"], row_data["name"],
-                    row_data["college"], row_data["course"], row_data["branch"],
-                    row_data["visit_date"], row_data["visit_slot"], row_data["notes"],
-                    row_data["admin_reply"], row_data["status"], ihash,
-                    sanitize_text(item.get("created_at") or now, 32),
-                    sanitize_text(item.get("updated_at") or now, 32),
-                ))
-                if cur.rowcount > 0:
-                    inserted_any = True
+            cols = [c[1] for c in conn.execute(f"PRAGMA table_info({tbl})").fetchall()]
+            if any(k in cols for k in PHONE_KEYS):
+                rows = conn.execute(f"SELECT * FROM {tbl}").fetchall()
+                for idx, row in enumerate(rows, start=1):
+                    if _upsert_external_record(conn, dict(row), idx):
+                        changed = True
         except Exception:
             pass
 
-    if inserted_any:
+    # 2. Recursively harvest from all JSON state/seed files
+    for jf in json_files:
+        try:
+            with open(jf, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            discovered = []
+            _extract_ticket_dicts_recursive(payload, discovered)
+            for idx, item in enumerate(discovered, start=1):
+                if _upsert_external_record(conn, item, idx):
+                    changed = True
+        except Exception:
+            pass
+
+    if changed:
         _bump_rev(conn)
     conn.commit()
-    _LAST_JSON_MTIME = max(os.path.getmtime(p) for p in candidate_paths)
+    _LAST_SCAN_SIG = scan_sig
 
 
 def _mirror_to_json(all_tickets):
-    global _LAST_JSON_MTIME
+    global _LAST_SCAN_SIG
     _, state_path, _ = _get_writable_paths()
     enriched = []
     for t in all_tickets:
@@ -322,9 +397,9 @@ def _mirror_to_json(all_tickets):
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w", encoding="utf-8") as f:
                     json.dump(data, f, indent=2, ensure_ascii=False)
-                _LAST_JSON_MTIME = max(_LAST_JSON_MTIME, os.path.getmtime(path))
         except Exception:
             pass
+    _LAST_SCAN_SIG = ""
 
 
 def _attach_verification(row_dict):
@@ -332,6 +407,8 @@ def _attach_verification(row_dict):
     expected = compute_ticket_integrity(d)
     stored = d.get("integrity_hash") or ""
     d["verified"] = bool(stored and hmac.compare_digest(stored, expected))
+    st = str(d.get("status") or "Pending")
+    d["is_current"] = st in ("Pending", "Confirmed", "Rescheduled")
     return d
 
 
@@ -340,7 +417,7 @@ def list_tickets(mobile=None):
     with _LOCK:
         conn = _connect()
         try:
-            _absorb_json_tickets(conn)
+            _harvest_all_sources(conn)
             if mobile:
                 norm = normalize_mobile(mobile)
                 rows = conn.execute(
@@ -360,7 +437,13 @@ def list_tickets(mobile=None):
 
 def create_ticket(payload):
     init_tickets_db()
-    mobile = normalize_mobile(payload.get("mobile") or payload.get("phone") or payload.get("student_phone"))
+    mobile = ""
+    for pk in PHONE_KEYS:
+        if payload.get(pk):
+            cand = normalize_mobile(payload.get(pk))
+            if is_valid_mobile(cand):
+                mobile = cand
+                break
     if not is_valid_mobile(mobile):
         raise ValueError("Please enter a valid 10-digit Indian mobile number (starting with 6-9).")
 

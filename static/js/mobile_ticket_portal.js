@@ -10,9 +10,10 @@
   let userCsrfToken = "";
   let currentRev = 0;
   let lastTicketsHash = "";
+  let cachedTickets = [];
+  let activeFilter = "all"; // "all" | "current" | "old"
   let isFetching = false;
-  let resultsBox = null;
-  let mobileInput = null;
+  let typingTimer = null;
 
   function normalizeMobile(val) {
     let d = String(val || "").replace(/\D/g, "");
@@ -60,51 +61,60 @@
     return null;
   }
 
-  function transformNativeCard() {
+  function ensureCardUI() {
     const card = findTicketStatusCard();
     if (!card) return;
 
     const oldFab = document.getElementById("vcs-ticket-fab");
     if (oldFab) oldFab.remove();
 
-    const paragraphs = card.querySelectorAll("p");
-    for (const p of paragraphs) {
+    // Update subtitle copy cleanly
+    for (const p of card.querySelectorAll("p")) {
       if (/Ticket ID/i.test(p.textContent || "") || /4-digit PIN/i.test(p.textContent || "")) {
-        p.textContent = "Protected end-to-end session: enter your 10-digit Mobile Number to load and sync your live ticket updates.";
+        p.textContent = "Enter your 10-digit Mobile Number to open all your current and past tickets synced live with our Admin Desk.";
       }
     }
 
+    // Grab sample input & button classes from the native shars card so styling matches 100%
     const existingInputs = Array.from(card.querySelectorAll("input"));
-    const sampleClass = existingInputs.length > 0 ? existingInputs[0].className : "";
-    const sampleStyle = existingInputs.length > 0 ? existingInputs[0].getAttribute("style") || "" : "";
+    const sampleInputClass = existingInputs.length > 0 ? existingInputs[0].className : "";
+    const existingButtons = Array.from(card.querySelectorAll("button, input[type='submit']"));
+    const sampleBtn = existingButtons.find((b) => !b.id.startsWith("vcs")) || existingButtons[0];
+    const sampleBtnClass = sampleBtn ? sampleBtn.className : "";
 
+    // Remove PIN input & its wrapper if present
     const pinInput = existingInputs.find((inp) =>
-      /pin/i.test(inp.name || "") ||
-      /pin/i.test(inp.id || "") ||
-      /••••/.test(inp.placeholder || "") ||
-      inp.type === "password"
+      inp.id !== "vcsMobileLookupInput" &&
+      (/pin/i.test(inp.name || "") || /pin/i.test(inp.id || "") || /••••/.test(inp.placeholder || "") || inp.type === "password")
     );
-    const idInput = existingInputs.find((inp) =>
-      /ticket/i.test(inp.name || "") ||
-      /ticket/i.test(inp.id || "") ||
-      /TKT-/i.test(inp.placeholder || "")
-    );
+    if (pinInput) {
+      const pinWrap = pinInput.closest("div") || pinInput.parentElement;
+      if (pinWrap && pinWrap !== card) {
+        pinWrap.remove();
+      } else {
+        pinInput.remove();
+      }
+    }
 
-    if (idInput && pinInput) {
-      const idWrapper = idInput.closest("div") || idInput.parentElement;
-      const pinWrapper = pinInput.closest("div") || pinInput.parentElement;
-      const rowContainer = idWrapper && pinWrapper && idWrapper.parentElement === pinWrapper.parentElement
-        ? idWrapper.parentElement
-        : idWrapper;
+    // Replace Ticket ID input with #vcsMobileLookupInput without deleting sibling buttons
+    let mobileInput = document.getElementById("vcsMobileLookupInput");
+    if (!mobileInput) {
+      const idInput = Array.from(card.querySelectorAll("input")).find((inp) =>
+        /ticket/i.test(inp.name || "") || /ticket/i.test(inp.id || "") || /TKT-/i.test(inp.placeholder || "")
+      ) || card.querySelector("input");
 
-      if (rowContainer) {
-        rowContainer.style.display = "block";
-        rowContainer.style.gridTemplateColumns = "1fr";
-        rowContainer.innerHTML = `
-          <div style="width:100%;">
+      if (idInput) {
+        const idWrap = idInput.closest("div") || idInput.parentElement;
+        if (idWrap && idWrap !== card) {
+          if (idWrap.parentElement) {
+            idWrap.parentElement.style.display = "block";
+            idWrap.parentElement.style.gridTemplateColumns = "1fr";
+          }
+          idWrap.style.width = "100%";
+          idWrap.innerHTML = `
             <label for="vcsMobileLookupInput" style="display:flex;justify-content:space-between;align-items:center;font-weight:700;margin-bottom:6px;font-size:0.9rem;color:#1f2937;">
               <span>Mobile Number</span>
-              <span style="font-size:11px;font-weight:600;color:#059669;">🔒 Session-Protected</span>
+              <span style="font-size:11px;font-weight:600;color:#059669;">🔒 E2E Session-Protected</span>
             </label>
             <input
               id="vcsMobileLookupInput"
@@ -113,64 +123,31 @@
               inputmode="numeric"
               maxlength="14"
               autocomplete="tel"
-              placeholder="Enter 10-digit mobile number (e.g. 9876543210)"
-              class="${esc(sampleClass)}"
-              style="${esc(sampleStyle)};width:100%;box-sizing:border-box;"
+              placeholder="Enter 10-digit mobile number (e.g. 8431825871)"
+              class="${esc(sampleInputClass)}"
+              style="width:100%;box-sizing:border-box;"
             />
-          </div>
-        `;
+          `;
+        }
       }
-    } else if (!document.getElementById("vcsMobileLookupInput") && existingInputs.length > 0) {
-      const firstWrap = existingInputs[0].closest("div") || existingInputs[0].parentElement;
-      if (firstWrap) {
-        firstWrap.innerHTML = `
-          <label for="vcsMobileLookupInput" style="display:flex;justify-content:space-between;align-items:center;font-weight:700;margin-bottom:6px;font-size:0.9rem;color:#1f2937;">
-            <span>Mobile Number</span>
-            <span style="font-size:11px;font-weight:600;color:#059669;">🔒 Session-Protected</span>
-          </label>
-          <input
-            id="vcsMobileLookupInput"
-            name="mobile"
-            type="tel"
-            inputmode="numeric"
-            maxlength="14"
-            placeholder="Enter 10-digit mobile number (e.g. 9876543210)"
-            class="${esc(sampleClass)}"
-            style="${esc(sampleStyle)};width:100%;box-sizing:border-box;"
-          />
-        `;
-      }
+      mobileInput = document.getElementById("vcsMobileLookupInput");
     }
 
-    mobileInput = document.getElementById("vcsMobileLookupInput");
-    if (mobileInput && activeMobile) {
-      mobileInput.value = activeMobile;
-    }
+    if (mobileInput && !mobileInput.dataset.vcsBound) {
+      mobileInput.dataset.vcsBound = "1";
+      if (activeMobile && !mobileInput.value) {
+        mobileInput.value = activeMobile;
+      }
 
-    const buttons = Array.from(card.querySelectorAll("button, input[type='submit']"));
-    const viewBtn = buttons.find((b) => /view ticket updates/i.test(b.textContent || b.value || "")) || buttons[0];
-
-    if (viewBtn) {
-      const cleanBtn = viewBtn.cloneNode(true);
-      cleanBtn.type = "button";
-      viewBtn.parentNode.replaceChild(cleanBtn, viewBtn);
-
-      cleanBtn.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        handleLookupSubmit();
+      // Auto-open tickets immediately as soon as 10 valid digits are entered or pasted
+      mobileInput.addEventListener("input", () => {
+        clearTimeout(typingTimer);
+        const norm = normalizeMobile(mobileInput.value);
+        if (isValidMobile(norm) && norm !== activeMobile) {
+          typingTimer = setTimeout(() => handleLookupSubmit(), 250);
+        }
       });
 
-      resultsBox = document.getElementById("vcsMobileTicketResults");
-      if (!resultsBox) {
-        resultsBox = document.createElement("div");
-        resultsBox.id = "vcsMobileTicketResults";
-        resultsBox.style.marginTop = "16px";
-        cleanBtn.parentNode.insertBefore(resultsBox, cleanBtn.nextSibling);
-      }
-    }
-
-    if (mobileInput) {
       mobileInput.addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
           e.preventDefault();
@@ -180,8 +157,57 @@
       });
     }
 
+    // Guarantee a visible "View Ticket Updates" button right after the mobile input container
+    let viewBtn = document.getElementById("vcsViewTicketsBtn");
+    if (!viewBtn) {
+      // Remove any stale native button inside this card so there are no duplicate buttons
+      Array.from(card.querySelectorAll("button, input[type='submit']")).forEach((b) => {
+        if (/view ticket updates/i.test(b.textContent || b.value || "") && b.id !== "vcsViewTicketsBtn") {
+          b.remove();
+        }
+      });
+
+      viewBtn = document.createElement("button");
+      viewBtn.id = "vcsViewTicketsBtn";
+      viewBtn.type = "button";
+      viewBtn.textContent = "View Ticket Updates";
+      if (sampleBtnClass) {
+        viewBtn.className = sampleBtnClass;
+      }
+      viewBtn.style.cssText = "display:block;width:100%;margin-top:12px;padding:12px 18px;border-radius:10px;border:1.5px solid #1c1917;background:#ffffff;color:#1c1917;font-weight:700;font-size:15px;cursor:pointer;transition:all 0.15s ease;";
+      viewBtn.addEventListener("mouseenter", () => {
+        viewBtn.style.background = "#1c1917";
+        viewBtn.style.color = "#ffffff";
+      });
+      viewBtn.addEventListener("mouseleave", () => {
+        viewBtn.style.background = "#ffffff";
+        viewBtn.style.color = "#1c1917";
+      });
+      viewBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        handleLookupSubmit();
+      });
+
+      const inputContainer = mobileInput ? (mobileInput.closest("div") || mobileInput.parentElement) : card;
+      inputContainer.insertAdjacentElement("afterend", viewBtn);
+    }
+
+    // Guarantee results mount container right after the button
+    if (!document.getElementById("vcsMobileTicketResults")) {
+      const resultsBox = document.createElement("div");
+      resultsBox.id = "vcsMobileTicketResults";
+      resultsBox.style.marginTop = "16px";
+      viewBtn.insertAdjacentElement("afterend", resultsBox);
+      if (cachedTickets.length > 0 && isValidMobile(activeMobile)) {
+        renderTicketList(cachedTickets);
+      }
+    }
+
+    // Intercept parent form submit if wrapped in <form>
     const parentForm = card.closest("form") || card.querySelector("form");
-    if (parentForm) {
+    if (parentForm && !parentForm.dataset.vcsFormBound) {
+      parentForm.dataset.vcsFormBound = "1";
       parentForm.addEventListener("submit", (e) => {
         if (document.activeElement === mobileInput || card.contains(document.activeElement)) {
           e.preventDefault();
@@ -208,21 +234,23 @@
   }
 
   async function handleLookupSubmit() {
-    if (!mobileInput) mobileInput = document.getElementById("vcsMobileLookupInput");
+    ensureCardUI();
+    const mobileInput = document.getElementById("vcsMobileLookupInput");
     const raw = mobileInput ? mobileInput.value : activeMobile;
     const norm = normalizeMobile(raw);
 
     if (!isValidMobile(norm)) {
-      renderMessage("Please enter a valid 10-digit mobile number (starting with 6, 7, 8, or 9).", true);
+      renderMessage("Please enter a valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9).", true);
       if (mobileInput) mobileInput.focus();
       return;
     }
 
     activeMobile = norm;
+    if (mobileInput) mobileInput.value = activeMobile;
     localStorage.setItem(STORAGE_MOBILE_KEY, activeMobile);
     currentRev = 0;
     lastTicketsHash = "";
-    renderMessage("Verifying encrypted session & syncing tickets for +91 " + activeMobile + "...", false);
+    renderMessage("Verifying session & loading all current and past tickets for +91 " + activeMobile + "...", false);
 
     try {
       await establishSignedMobileSession(activeMobile);
@@ -233,7 +261,8 @@
   }
 
   function renderMessage(msg, isError) {
-    if (!resultsBox) resultsBox = document.getElementById("vcsMobileTicketResults");
+    ensureCardUI();
+    const resultsBox = document.getElementById("vcsMobileTicketResults");
     if (!resultsBox) return;
     resultsBox.innerHTML = `
       <div style="padding:12px 14px;border-radius:10px;font-size:13.5px;line-height:1.45;${
@@ -279,12 +308,12 @@
         currentRev = data.rev;
       }
 
-      // Fast-path: zero DOM changes if server revision is unchanged
       if (data.unchanged && silent) {
         return;
       }
 
       const tickets = Array.isArray(data.tickets) ? data.tickets : [];
+      cachedTickets = tickets;
       const hash = JSON.stringify(tickets);
       if (hash === lastTicketsHash && silent) return;
       lastTicketsHash = hash;
@@ -298,84 +327,128 @@
   }
 
   function renderTicketList(tickets) {
-    if (!resultsBox) resultsBox = document.getElementById("vcsMobileTicketResults");
+    ensureCardUI();
+    const resultsBox = document.getElementById("vcsMobileTicketResults");
     if (!resultsBox) return;
+
+    const currentList = tickets.filter((t) => ["Pending", "Confirmed", "Rescheduled"].includes(t.status));
+    const oldList = tickets.filter((t) => ["Completed", "Cancelled"].includes(t.status));
+
+    let visibleList = tickets;
+    if (activeFilter === "current") visibleList = currentList;
+    if (activeFilter === "old") visibleList = oldList;
 
     if (tickets.length === 0) {
       resultsBox.innerHTML = `
-        <div style="padding:14px 16px;border-radius:12px;background:#fafaf9;border:1px dashed #d6d3d1;text-align:center;">
+        <div style="padding:16px;border-radius:12px;background:#fafaf9;border:1px dashed #d6d3d1;text-align:center;">
           <div style="font-weight:700;color:#1c1917;font-size:14px;margin-bottom:4px;">
-            No tickets found for +91 ${esc(activeMobile)}
+            No old or current tickets found for +91 ${esc(activeMobile)}
           </div>
-          <div style="font-size:13px;color:#57534e;margin-bottom:8px;">
-            Book an office visit or 1-to-1 counselling slot using this mobile number and it will sync here automatically.
+          <div style="font-size:13px;color:#57534e;margin-bottom:10px;">
+            Raise a 1-to-1 office visit or counselling ticket using this number and it will appear here and in the Admin Panel immediately.
           </div>
-          <button type="button" id="vcsClearSessionBtn" style="background:none;border:1px solid #d6d3d1;color:#57534e;border-radius:6px;padding:4px 10px;font-size:11.5px;cursor:pointer;">
-            Lock / Switch Mobile Number
-          </button>
+          <div style="display:flex;justify-content:center;gap:8px;flex-wrap:wrap;">
+            <button type="button" id="vcsQuickRaiseToggleBtn" style="background:#1c1917;color:#ffffff;border:none;border-radius:8px;padding:7px 14px;font-size:12.5px;font-weight:700;cursor:pointer;">
+              + Book Visit / Create Ticket Now
+            </button>
+            <button type="button" id="vcsClearSessionBtn" style="background:none;border:1px solid #d6d3d1;color:#57534e;border-radius:8px;padding:7px 12px;font-size:12px;cursor:pointer;">
+              Switch Number
+            </button>
+          </div>
+          <div id="vcsQuickRaiseBox" style="display:none;margin-top:12px;text-align:left;"></div>
         </div>
       `;
-      bindSessionLockButton();
+      bindSessionControls();
       return;
     }
 
-    const itemsHtml = tickets.map((t) => {
-      const verifiedPill = t.verified
-        ? `<span title="SHA-256 Tamper-Evident Verified" style="font-size:10.5px;font-weight:700;color:#047857;background:#ecfdf5;border:1px solid #a7f3d0;padding:2px 7px;border-radius:999px;">✓ Verified</span>`
-        : "";
+    const itemsHtml = visibleList.length === 0
+      ? `<div style="padding:14px;text-align:center;color:#78716c;font-size:13px;background:#fafaf9;border-radius:10px;">No tickets in this tab.</div>`
+      : visibleList.map((t) => {
+          const isCurrent = ["Pending", "Confirmed", "Rescheduled"].includes(t.status);
+          const categoryTag = isCurrent
+            ? `<span style="font-size:10.5px;font-weight:700;color:#1d4ed8;background:#eff6ff;border:1px solid #bfdbfe;padding:2px 7px;border-radius:999px;">Current</span>`
+            : `<span style="font-size:10.5px;font-weight:700;color:#57534e;background:#f5f5f4;border:1px solid #e7e5e4;padding:2px 7px;border-radius:999px;">Past / Closed</span>`;
 
-      const replyHtml = t.admin_reply
-        ? `<div style="margin-top:8px;padding:9px 12px;border-radius:8px;background:#ecfdf5;border-left:3px solid #10b981;color:#065f46;font-size:13px;">
-             <strong>Counsellor Update:</strong> ${esc(t.admin_reply)}
-           </div>`
-        : `<div style="margin-top:6px;font-size:12px;color:#78716c;font-style:italic;">
-             Awaiting counsellor confirmation — any Admin Panel update syncs here automatically.
-           </div>`;
+          const verifiedPill = t.verified
+            ? `<span title="SHA-256 Tamper-Evident Verified" style="font-size:10.5px;font-weight:700;color:#047857;background:#ecfdf5;border:1px solid #a7f3d0;padding:2px 7px;border-radius:999px;">✓ Verified</span>`
+            : "";
 
-      return `
-        <div style="background:#ffffff;border:1px solid #e7e5e4;border-radius:12px;padding:13px 15px;margin-bottom:10px;box-shadow:0 2px 6px rgba(0,0,0,0.04);">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              <span style="font-weight:800;color:#1c1917;font-size:14px;">${esc(t.ticket_code)}</span>
-              <span style="font-size:13px;color:#57534e;">• ${esc(t.name)}</span>
-              ${verifiedPill}
+          const replyHtml = t.admin_reply
+            ? `<div style="margin-top:8px;padding:9px 12px;border-radius:8px;background:#ecfdf5;border-left:3px solid #10b981;color:#065f46;font-size:13px;">
+                 <strong>Counsellor Update:</strong> ${esc(t.admin_reply)}
+               </div>`
+            : (isCurrent
+                ? `<div style="margin-top:6px;font-size:12px;color:#78716c;font-style:italic;">
+                     Awaiting counsellor confirmation — Admin Panel updates appear here automatically.
+                   </div>`
+                : "");
+
+          return `
+            <div style="background:#ffffff;border:1px solid #e7e5e4;border-radius:12px;padding:13px 15px;margin-bottom:10px;box-shadow:0 2px 6px rgba(0,0,0,0.04);">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span style="font-weight:800;color:#1c1917;font-size:14px;">${esc(t.ticket_code)}</span>
+                  <span style="font-size:13px;color:#57534e;">• ${esc(t.name)}</span>
+                  ${categoryTag}
+                  ${verifiedPill}
+                </div>
+                <span style="padding:3px 10px;border-radius:999px;font-size:11.5px;font-weight:700;${statusBadge(t.status)}">
+                  ${esc(t.status)}
+                </span>
+              </div>
+              <div style="font-size:12.5px;color:#44403c;display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;">
+                <div><strong>Office:</strong> ${esc(t.branch || "Jayanagar")}</div>
+                <div><strong>Slot:</strong> ${esc(t.visit_date || "Flexible")} ${esc(t.visit_slot || "")}</div>
+                ${t.college ? `<div><strong>College:</strong> ${esc(t.college)}</div>` : ""}
+                ${t.course ? `<div><strong>Course:</strong> ${esc(t.course)}</div>` : ""}
+              </div>
+              ${t.notes ? `<div style="margin-top:6px;font-size:12.5px;color:#292524;background:#fafaf9;padding:6px 10px;border-radius:6px;"><strong>Note:</strong> ${esc(t.notes)}</div>` : ""}
+              ${replyHtml}
+              <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#a8a29e;">
+                <span>Updated: ${esc(t.updated_at || t.created_at)}</span>
+                ${isCurrent
+                  ? `<button type="button" class="vcs-inline-cancel-btn" data-id="${esc(t.id)}" style="background:none;border:1px solid #fecaca;color:#b91c1c;border-radius:6px;padding:3px 9px;font-size:11.5px;font-weight:600;cursor:pointer;">Cancel Ticket</button>`
+                  : ""}
+              </div>
             </div>
-            <span style="padding:3px 10px;border-radius:999px;font-size:11.5px;font-weight:700;${statusBadge(t.status)}">
-              ${esc(t.status)}
-            </span>
-          </div>
-          <div style="font-size:12.5px;color:#44403c;display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;">
-            <div><strong>Office:</strong> ${esc(t.branch || "Jayanagar")}</div>
-            <div><strong>Slot:</strong> ${esc(t.visit_date || "Flexible")} ${esc(t.visit_slot || "")}</div>
-            ${t.college ? `<div><strong>College:</strong> ${esc(t.college)}</div>` : ""}
-            ${t.course ? `<div><strong>Course:</strong> ${esc(t.course)}</div>` : ""}
-          </div>
-          ${t.notes ? `<div style="margin-top:6px;font-size:12.5px;color:#292524;background:#fafaf9;padding:6px 10px;border-radius:6px;"><strong>Note:</strong> ${esc(t.notes)}</div>` : ""}
-          ${replyHtml}
-          <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#a8a29e;">
-            <span>Last synced: ${esc(t.updated_at || t.created_at)}</span>
-            ${t.status !== "Cancelled" && t.status !== "Completed"
-              ? `<button type="button" class="vcs-inline-cancel-btn" data-id="${esc(t.id)}" style="background:none;border:1px solid #fecaca;color:#b91c1c;border-radius:6px;padding:3px 9px;font-size:11.5px;font-weight:600;cursor:pointer;">Cancel Ticket</button>`
-              : ""}
-          </div>
-        </div>
-      `;
-    }).join("");
+          `;
+        }).join("");
+
+    const tabStyle = (isActive) => isActive
+      ? "padding:5px 11px;border-radius:999px;font-size:12px;font-weight:700;background:#1c1917;color:#ffffff;border:1px solid #1c1917;cursor:pointer;"
+      : "padding:5px 11px;border-radius:999px;font-size:12px;font-weight:600;background:#f5f5f4;color:#44403c;border:1px solid #e7e5e4;cursor:pointer;";
 
     resultsBox.innerHTML = `
       <div style="border-top:1px solid #e7e5e4;padding-top:12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:10px;font-size:12.5px;color:#44403c;">
-          <span>Showing <strong>${tickets.length}</strong> ticket(s) for <strong>+91 ${esc(activeMobile)}</strong></span>
-          <div style="display:flex;align-items:center;gap:8px;">
-            <span style="color:#059669;font-weight:700;">● E2E Synced</span>
-            <button type="button" id="vcsClearSessionBtn" style="background:none;border:1px solid #d6d3d1;color:#57534e;border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer;">Lock</button>
+          <span>Mobile: <strong>+91 ${esc(activeMobile)}</strong></span>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span style="color:#059669;font-weight:700;">● Live Synced</span>
+            <button type="button" id="vcsQuickRaiseToggleBtn" style="background:#1c1917;color:#ffffff;border:none;border-radius:6px;padding:3px 9px;font-size:11.5px;font-weight:700;cursor:pointer;">+ New Ticket</button>
+            <button type="button" id="vcsClearSessionBtn" style="background:none;border:1px solid #d6d3d1;color:#57534e;border-radius:6px;padding:3px 8px;font-size:11px;cursor:pointer;">Lock</button>
           </div>
         </div>
+
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+          <button type="button" data-vcs-tab="all" style="${tabStyle(activeFilter === "all")}">All (${tickets.length})</button>
+          <button type="button" data-vcs-tab="current" style="${tabStyle(activeFilter === "current")}">Current (${currentList.length})</button>
+          <button type="button" data-vcs-tab="old" style="${tabStyle(activeFilter === "old")}">Old / Past (${oldList.length})</button>
+        </div>
+
+        <div id="vcsQuickRaiseBox" style="display:none;margin-bottom:12px;"></div>
         ${itemsHtml}
       </div>
     `;
 
-    bindSessionLockButton();
+    bindSessionControls();
+
+    resultsBox.querySelectorAll("[data-vcs-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeFilter = btn.getAttribute("data-vcs-tab");
+        renderTicketList(cachedTickets);
+      });
+    });
 
     resultsBox.querySelectorAll(".vcs-inline-cancel-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -409,23 +482,99 @@
     });
   }
 
-  function bindSessionLockButton() {
+  function bindSessionControls() {
     const lockBtn = document.getElementById("vcsClearSessionBtn");
-    if (!lockBtn) return;
-    lockBtn.addEventListener("click", async () => {
-      activeMobile = "";
-      userCsrfToken = "";
-      currentRev = 0;
-      lastTicketsHash = "";
-      localStorage.removeItem(STORAGE_MOBILE_KEY);
-      if (mobileInput) mobileInput.value = "";
-      await fetch("/api/tickets/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
-      if (resultsBox) resultsBox.innerHTML = "";
-    });
+    if (lockBtn) {
+      lockBtn.addEventListener("click", async () => {
+        activeMobile = "";
+        userCsrfToken = "";
+        currentRev = 0;
+        lastTicketsHash = "";
+        cachedTickets = [];
+        localStorage.removeItem(STORAGE_MOBILE_KEY);
+        const mobileInput = document.getElementById("vcsMobileLookupInput");
+        if (mobileInput) mobileInput.value = "";
+        await fetch("/api/tickets/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+        const resultsBox = document.getElementById("vcsMobileTicketResults");
+        if (resultsBox) resultsBox.innerHTML = "";
+      });
+    }
+
+    const raiseToggle = document.getElementById("vcsQuickRaiseToggleBtn");
+    const raiseBox = document.getElementById("vcsQuickRaiseBox");
+    if (raiseToggle && raiseBox) {
+      raiseToggle.addEventListener("click", () => {
+        if (raiseBox.style.display === "block") {
+          raiseBox.style.display = "none";
+          return;
+        }
+        raiseBox.style.display = "block";
+        raiseBox.innerHTML = `
+          <div style="background:#fafaf9;border:1px solid #d6d3d1;border-radius:10px;padding:12px;">
+            <div style="font-weight:700;font-size:13px;color:#1c1917;margin-bottom:8px;">Book 1-to-1 Office Visit (+91 ${esc(activeMobile)})</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+              <input id="vcsQrName" type="text" placeholder="Student Full Name *" style="padding:7px 9px;border:1px solid #d6d3d1;border-radius:7px;font-size:12.5px;" />
+              <select id="vcsQrBranch" style="padding:7px 9px;border:1px solid #d6d3d1;border-radius:7px;font-size:12.5px;">
+                <option value="Jayanagar (Near Metro Station)">Jayanagar Office</option>
+                <option value="Sanjaynagar Office">Sanjaynagar Office</option>
+                <option value="Online 1-to-1 Call">Online 1-to-1 Call</option>
+              </select>
+              <input id="vcsQrCollege" type="text" placeholder="Preferred College (e.g. RVCE)" style="padding:7px 9px;border:1px solid #d6d3d1;border-radius:7px;font-size:12.5px;" />
+              <input id="vcsQrCourse" type="text" placeholder="Course (e.g. B.E. CSE)" style="padding:7px 9px;border:1px solid #d6d3d1;border-radius:7px;font-size:12.5px;" />
+              <input id="vcsQrDate" type="date" style="padding:7px 9px;border:1px solid #d6d3d1;border-radius:7px;font-size:12.5px;" />
+              <select id="vcsQrSlot" style="padding:7px 9px;border:1px solid #d6d3d1;border-radius:7px;font-size:12.5px;">
+                <option value="10:30 AM - 12:00 PM">10:30 AM - 12:00 PM</option>
+                <option value="12:00 PM - 02:00 PM">12:00 PM - 02:00 PM</option>
+                <option value="02:30 PM - 04:30 PM">02:30 PM - 04:30 PM</option>
+                <option value="04:30 PM - 06:30 PM">04:30 PM - 06:30 PM</option>
+              </select>
+            </div>
+            <input id="vcsQrNotes" type="text" placeholder="Query / discussion notes..." style="width:100%;box-sizing:border-box;padding:7px 9px;border:1px solid #d6d3d1;border-radius:7px;font-size:12.5px;margin-bottom:8px;" />
+            <button type="button" id="vcsQrSubmitBtn" style="width:100%;background:#1c1917;color:#ffffff;border:none;border-radius:8px;padding:8px 12px;font-size:13px;font-weight:700;cursor:pointer;">
+              Submit Ticket &amp; Sync to Admin Panel
+            </button>
+          </div>
+        `;
+
+        document.getElementById("vcsQrSubmitBtn").addEventListener("click", async () => {
+          const btn = document.getElementById("vcsQrSubmitBtn");
+          btn.disabled = true;
+          btn.textContent = "Submitting...";
+          const payload = {
+            mobile: activeMobile,
+            name: (document.getElementById("vcsQrName").value || "").trim() || "Student",
+            branch: document.getElementById("vcsQrBranch").value,
+            college: (document.getElementById("vcsQrCollege").value || "").trim(),
+            course: (document.getElementById("vcsQrCourse").value || "").trim(),
+            visit_date: document.getElementById("vcsQrDate").value,
+            visit_slot: document.getElementById("vcsQrSlot").value,
+            notes: (document.getElementById("vcsQrNotes").value || "").trim()
+          };
+          const res = await fetch("/api/tickets", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+          });
+          const data = await res.json();
+          if (res.ok && data.ok) {
+            if (data.csrf_token) userCsrfToken = data.csrf_token;
+            broadcastSync();
+            currentRev = 0;
+            lastTicketsHash = "";
+            activeFilter = "all";
+            await fetchAndRenderTickets(false);
+          } else {
+            btn.disabled = false;
+            btn.textContent = "Submit Ticket & Sync to Admin Panel";
+          }
+        });
+      });
+    }
   }
 
-  // Intercept native ticket booking forms so they sync immediately into SQLite + signed mobile session
-  document.addEventListener("submit", async (e) => {
+  // Intercept any other native booking form on the page so mobile number & ticket sync immediately
+  document.addEventListener("submit", (e) => {
     const form = e.target;
     if (!(form instanceof HTMLFormElement)) return;
     if (form.querySelector("#vcsMobileLookupInput")) return;
@@ -438,6 +587,7 @@
       if (isValidMobile(mob)) {
         activeMobile = mob;
         localStorage.setItem(STORAGE_MOBILE_KEY, activeMobile);
+        const mobileInput = document.getElementById("vcsMobileLookupInput");
         if (mobileInput) mobileInput.value = activeMobile;
 
         const fd = new FormData(form);
@@ -460,7 +610,7 @@
           if (d && d.csrf_token) userCsrfToken = d.csrf_token;
           broadcastSync();
           currentRev = 0;
-          setTimeout(() => fetchAndRenderTickets(false), 350);
+          setTimeout(() => fetchAndRenderTickets(false), 300);
         }).catch(() => {});
       }
     }
@@ -480,16 +630,29 @@
   });
 
   window.addEventListener("DOMContentLoaded", () => {
-    transformNativeCard();
+    ensureCardUI();
+
+    // Guard against portal.js overwriting our card DOM
+    const card = findTicketStatusCard();
+    if (card && typeof MutationObserver !== "undefined") {
+      const obs = new MutationObserver(() => {
+        if (!document.getElementById("vcsMobileLookupInput") || !document.getElementById("vcsViewTicketsBtn")) {
+          ensureCardUI();
+        }
+      });
+      obs.observe(card, { childList: true, subtree: true });
+    }
+
     if (isValidMobile(activeMobile)) {
       establishSignedMobileSession(activeMobile)
         .then(() => fetchAndRenderTickets(false))
         .catch(() => {});
     }
+
     setInterval(() => {
       if (!document.hidden && isValidMobile(activeMobile)) {
         fetchAndRenderTickets(true);
       }
-    }, 3000);
+    }, 2500);
   });
 })();
